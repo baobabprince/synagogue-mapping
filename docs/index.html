@@ -255,13 +255,20 @@
   .toggle input:checked ~ .toggle-thumb { transform: translateX(13px); }
 
   /* Arrow canvas overlay */
-  .govmap-wrap canvas#arrow-canvas {
+  .govmap-wrap canvas#arrow-canvas,
+  .govmap-wrap canvas#img-canvas {
     position: absolute;
     inset: 0;
     width: 100%;
     height: 100%;
+    display: block;
+  }
+  .govmap-wrap canvas#arrow-canvas {
     pointer-events: none;
     z-index: 10;
+  }
+  .govmap-wrap canvas#img-canvas {
+    z-index: 5;
   }
 
   /* Nav */
@@ -382,10 +389,11 @@
         allowfullscreen
         loading="lazy">
       </iframe>
+      <canvas id="img-canvas"></canvas>
       <canvas id="arrow-canvas"></canvas>
       <div class="govmap-loading" id="govmap-loading">
         <div class="spinner"></div>
-        <span>טוען מפה מ-GovMap…</span>
+        <span>טוען תמונה…</span>
       </div>
     </div>
 
@@ -401,7 +409,7 @@
       </label>
       <label>צבע <input type="color" id="arrow-color" value="#FFD700"></label>
       <label>עובי <input type="range" id="arrow-width" min="1" max="10" value="4"></label>
-      <label>
+      <label id="layer-toggle-label">
         <span class="toggle">
           <input type="checkbox" id="layer-toggle" checked>
           <div class="toggle-track"></div>
@@ -413,6 +421,7 @@
 
     <div class="detail-nav">
       <button id="btn-prev">← הקודם</button>
+      <button id="btn-download" style="flex:1;background:var(--accent);border:1px solid var(--accent);color:#fff;border-radius:7px;padding:5px;cursor:pointer;font-size:.78rem;">⬇ הורד</button>
       <button id="btn-next">הבא →</button>
     </div>
   </div>
@@ -439,7 +448,10 @@
 <script src="https://unpkg.com/leaflet.markercluster@1.5.3/dist/leaflet.markercluster.js"></script>
 <script>
 // ── Constants ─────────────────────────────────────────────────────────────────
-const DOME = [31.7781, 35.2354];
+const DOME     = [31.7781, 35.2354];
+// When running via src/server.py locally, images are served from /img/.
+// On GitHub Pages there are no local images — fall back to govmap iframe.
+const IS_LOCAL = location.hostname === 'localhost' || location.hostname === '127.0.0.1';
 
 // ── State ─────────────────────────────────────────────────────────────────────
 let synagogues  = [];
@@ -602,11 +614,239 @@ function select(idx) {
   document.getElementById('btn-prev').disabled = idx <= 0;
   document.getElementById('btn-next').disabled = idx >= filtered.length - 1;
 
-  // Load govmap
-  loadGovmap(s);
+  // Load image
+  loadImage(s);
 }
 
-// ── GovMap iframe ─────────────────────────────────────────────────────────────
+// ── Image display — local canvas OR govmap iframe ─────────────────────────────
+//
+//  IS_LOCAL=true  → load PNG from /img/<image_path>, draw on canvas, arrow overlay
+//  IS_LOCAL=false → load govmap iframe, arrow drawn on overlay canvas
+//
+const frame     = document.getElementById('govmap-frame');
+const imgCanvas = document.getElementById('img-canvas');
+const arrCanvas = document.getElementById('arrow-canvas');
+
+if (IS_LOCAL) {
+  frame.style.display = 'none';
+} else {
+  imgCanvas.style.display = 'none';
+}
+
+// Cache: osm_id → ImageData (pixels without arrow, local mode only)
+const tileCache = new Map();
+
+function loadImage(s) {
+  document.getElementById('govmap-loading').classList.remove('hidden');
+  if (IS_LOCAL) loadLocalImage(s);
+  else          loadGovmapIframe(s);
+}
+
+// ── Local mode ────────────────────────────────────────────────────────────────
+function loadLocalImage(s) {
+  const loading = document.getElementById('govmap-loading');
+  const ctx     = imgCanvas.getContext('2d');
+  sizeCanvas(imgCanvas);
+  sizeCanvas(arrCanvas);
+
+  if (!s.image_path) {
+    loading.classList.add('hidden');
+    ctx.fillStyle = '#1a1d27';
+    ctx.fillRect(0, 0, imgCanvas.width, imgCanvas.height);
+    ctx.fillStyle = '#9099c4';
+    ctx.font = '14px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('אין תמונה לבית כנסת זה', imgCanvas.width / 2, imgCanvas.height / 2);
+    clearCanvas(arrCanvas);
+    return;
+  }
+
+  if (tileCache.has(s.osm_id)) {
+    ctx.putImageData(tileCache.get(s.osm_id), 0, 0);
+    loading.classList.add('hidden');
+    if (arrowOn) drawArrow(s.azimuth_to_dome);
+    return;
+  }
+
+  const img = new Image();
+  img.onload = () => {
+    sizeCanvas(imgCanvas);
+    const scale = Math.max(imgCanvas.width / img.width, imgCanvas.height / img.height);
+    const dw = img.width * scale, dh = img.height * scale;
+    const dx = (imgCanvas.width - dw) / 2, dy = (imgCanvas.height - dh) / 2;
+    ctx.clearRect(0, 0, imgCanvas.width, imgCanvas.height);
+    ctx.drawImage(img, dx, dy, dw, dh);
+    try { tileCache.set(s.osm_id, ctx.getImageData(0, 0, imgCanvas.width, imgCanvas.height)); }
+    catch(e) { /* tainted */ }
+    loading.classList.add('hidden');
+    if (arrowOn) drawArrow(s.azimuth_to_dome);
+  };
+  img.onerror = () => {
+    loading.classList.add('hidden');
+    ctx.fillStyle = '#1a1d27';
+    ctx.fillRect(0, 0, imgCanvas.width, imgCanvas.height);
+    ctx.fillStyle = '#f56c6c';
+    ctx.font = '13px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('שגיאה בטעינת התמונה', imgCanvas.width / 2, imgCanvas.height / 2);
+    clearCanvas(arrCanvas);
+  };
+  img.src = '/img/' + s.image_path;
+}
+
+// ── Remote mode ───────────────────────────────────────────────────────────────
+let frameLoadTimer = null;
+
+function loadGovmapIframe(s) {
+  const loading = document.getElementById('govmap-loading');
+  clearTimeout(frameLoadTimer);
+  frame.onload = () => {
+    loading.classList.add('hidden');
+    sizeCanvas(arrCanvas);
+    if (arrowOn) drawArrow(s.azimuth_to_dome);
+  };
+  frameLoadTimer = setTimeout(() => {
+    loading.classList.add('hidden');
+    sizeCanvas(arrCanvas);
+    if (arrowOn) drawArrow(s.azimuth_to_dome);
+  }, 7000);
+  frame.src = `https://www.govmap.gov.il/?c=${s.lon},${s.lat}&z=16&b=${govmapSat ? 2 : 0}`;
+}
+
+// ── Canvas helpers ────────────────────────────────────────────────────────────
+function sizeCanvas(canvas) {
+  const wrap   = document.querySelector('.govmap-wrap');
+  canvas.width  = wrap.clientWidth;
+  canvas.height = wrap.clientHeight;
+}
+
+function clearCanvas(canvas) {
+  canvas.getContext('2d').clearRect(0, 0, canvas.width, canvas.height);
+}
+
+// ── Arrow (always on arrCanvas overlay) ──────────────────────────────────────
+function drawArrow(azimuth) {
+  sizeCanvas(arrCanvas);
+  const ctx = arrCanvas.getContext('2d');
+  ctx.clearRect(0, 0, arrCanvas.width, arrCanvas.height);
+  if (!arrowOn) return;
+
+  const W = arrCanvas.width, H = arrCanvas.height;
+  const cx = W / 2, cy = H / 2;
+  const angle  = azimuth * Math.PI / 180;
+  const len    = Math.min(W, H) * 0.30;
+  const offset = 20;
+
+  const sx = cx + offset * Math.sin(angle);
+  const sy = cy - offset * Math.cos(angle);
+  const ex = cx + len    * Math.sin(angle);
+  const ey = cy - len    * Math.cos(angle);
+
+  ctx.save();
+  ctx.strokeStyle   = arrowColor;
+  ctx.fillStyle     = arrowColor;
+  ctx.lineWidth     = arrowWidth;
+  ctx.lineCap       = 'round';
+  ctx.shadowColor   = 'rgba(0,0,0,0.65)';
+  ctx.shadowBlur    = 7;
+  ctx.shadowOffsetX = 1;
+  ctx.shadowOffsetY = 1;
+
+  ctx.beginPath(); ctx.moveTo(sx, sy); ctx.lineTo(ex, ey); ctx.stroke();
+
+  const hl = arrowWidth * 4 + 6, ha = 0.5;
+  ctx.beginPath();
+  ctx.moveTo(ex, ey);
+  ctx.lineTo(ex - hl * Math.sin(angle - ha), ey + hl * Math.cos(angle - ha));
+  ctx.lineTo(ex - hl * Math.sin(angle + ha), ey + hl * Math.cos(angle + ha));
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+}
+
+function redrawArrow() {
+  if (selectedIdx === null) return;
+  const s = filtered[selectedIdx];
+  if (IS_LOCAL && tileCache.has(s.osm_id)) {
+    // Restore base image from cache, then redraw arrow
+    imgCanvas.getContext('2d').putImageData(tileCache.get(s.osm_id), 0, 0);
+  }
+  sizeCanvas(arrCanvas);
+  drawArrow(s.azimuth_to_dome);
+}
+
+// ── UI events ─────────────────────────────────────────────────────────────────
+
+document.querySelectorAll('.layer-btn').forEach(btn => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('.layer-btn').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    if (btn.dataset.layer === 'sat') { map.removeLayer(osmTile); map.addLayer(satTile); }
+    else                             { map.removeLayer(satTile); map.addLayer(osmTile); }
+  });
+});
+
+// govmap background toggle (remote mode only)
+document.getElementById('layer-toggle').addEventListener('change', e => {
+  govmapSat = e.target.checked;
+  if (!IS_LOCAL && selectedIdx !== null) loadGovmapIframe(filtered[selectedIdx]);
+});
+
+// Hide layer toggle when local (not relevant)
+if (IS_LOCAL) document.getElementById('layer-toggle-label').style.display = 'none';
+
+document.getElementById('search-input').addEventListener('input', e => {
+  searchQuery = e.target.value.trim(); applyFilters();
+});
+
+document.querySelectorAll('.chip').forEach(c => {
+  c.addEventListener('click', () => {
+    activeFilter = c.dataset.filter;
+    document.querySelectorAll('.chip').forEach(x => x.classList.remove('active'));
+    c.classList.add('active');
+    applyFilters();
+  });
+});
+
+document.getElementById('arrow-toggle').addEventListener('change', e => { arrowOn = e.target.checked; redrawArrow(); });
+document.getElementById('arrow-color').addEventListener('input',   e => { arrowColor = e.target.value;  redrawArrow(); });
+document.getElementById('arrow-width').addEventListener('input',   e => { arrowWidth = +e.target.value; redrawArrow(); });
+
+document.getElementById('detail-close').addEventListener('click', () => {
+  document.getElementById('detail').classList.remove('visible');
+  selectedIdx = null;
+  document.querySelectorAll('.list-item').forEach(el => el.classList.remove('selected'));
+});
+
+document.getElementById('btn-prev').addEventListener('click', () => { if (selectedIdx > 0) select(selectedIdx - 1); });
+document.getElementById('btn-next').addEventListener('click', () => { if (selectedIdx < filtered.length - 1) select(selectedIdx + 1); });
+
+document.getElementById('toggle-sidebar-btn').addEventListener('click', () => {
+  document.getElementById('sidebar').classList.toggle('collapsed');
+});
+
+// Download — only works in local mode (canvas pixels accessible)
+document.getElementById('btn-download').addEventListener('click', () => {
+  if (!IS_LOCAL || selectedIdx === null) return;
+  const out = document.createElement('canvas');
+  out.width = imgCanvas.width; out.height = imgCanvas.height;
+  const ctx = out.getContext('2d');
+  ctx.drawImage(imgCanvas, 0, 0);
+  if (arrowOn) ctx.drawImage(arrCanvas, 0, 0);
+  const s = filtered[selectedIdx];
+  const a = document.createElement('a');
+  a.download = `${s.osm_id}_${(s.name||'synagogue').slice(0,20)}.png`;
+  a.href = out.toDataURL('image/png');
+  a.click();
+});
+
+window.addEventListener('resize', redrawArrow);
+
+// ── Boot ──────────────────────────────────────────────────────────────────────
+loadData().catch(e => setStatus('שגיאה: ' + e.message));
+</script>
+</body>
+</html>
 let frameLoadTimer = null;
 
 function govmapUrl(s) {
