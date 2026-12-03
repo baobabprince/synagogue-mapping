@@ -853,30 +853,46 @@ function deg2tile(lat, lon, z) {
 async function fetchTile(url) {
   return new Promise((resolve) => {
     const img = new Image();
+    // ESRI requires crossOrigin for canvas; OSM allows it too
     img.crossOrigin = 'anonymous';
     img.onload  = () => resolve(img);
-    img.onerror = () => resolve(null);
+    img.onerror = () => {
+      // Retry without crossOrigin (some servers reject preflight)
+      const img2 = new Image();
+      img2.onload  = () => resolve(img2);
+      img2.onerror = () => resolve(null);
+      img2.src = url;
+    };
     img.src = url;
   });
 }
 
 let currentOsmId = null;
+// Cache rendered canvases to avoid re-fetching on arrow toggle
+const tileCache = new Map(); // osm_id+layer → ImageData
 
 async function loadSatImage(s) {
-  const canvas = document.getElementById('detail-canvas');
+  const canvas  = document.getElementById('detail-canvas');
   const loading = document.getElementById('img-loading');
-  const ctx = canvas.getContext('2d');
+  const ctx     = canvas.getContext('2d');
 
   loading.style.display = 'flex';
   currentOsmId = s.osm_id;
 
-  const half = Math.floor(GRID / 2);
-  const { x: cx, y: cy } = deg2tile(s.lat, s.lon, ZOOM);
-  const total = GRID * GRID;
+  const cacheKey = `${s.osm_id}_${currentLayer}`;
   canvas.width  = TILE_SIZE * GRID;
   canvas.height = TILE_SIZE * GRID;
 
-  // Fetch all tiles in parallel
+  if (tileCache.has(cacheKey)) {
+    ctx.putImageData(tileCache.get(cacheKey), 0, 0);
+    loading.style.display = 'none';
+    if (arrowOn) drawArrowOnCanvas(ctx, s.azimuth_to_dome, canvas.width, canvas.height);
+    return;
+  }
+
+  const half = Math.floor(GRID / 2);
+  const { x: cx, y: cy } = deg2tile(s.lat, s.lon, ZOOM);
+
   const tmpl = currentLayer === 'sat' ? SAT_TMPL : OSM_TMPL;
   const fetches = [];
   for (let dy = -half; dy <= half; dy++) {
@@ -893,26 +909,47 @@ async function loadSatImage(s) {
     fetches.map(async ({ dx, dy, url }) => ({ dx, dy, img: await fetchTile(url) }))
   );
 
-  // Check still selected
   if (s.osm_id !== currentOsmId) return;
 
   ctx.clearRect(0, 0, canvas.width, canvas.height);
 
-  // Draw tiles
+  let anyLoaded = false;
   results.forEach(({ dx, dy, img }) => {
     const col = dx + half;
     const row = dy + half;
     if (img) {
-      ctx.drawImage(img, col * TILE_SIZE, row * TILE_SIZE, TILE_SIZE, TILE_SIZE);
+      try {
+        ctx.drawImage(img, col * TILE_SIZE, row * TILE_SIZE, TILE_SIZE, TILE_SIZE);
+        anyLoaded = true;
+      } catch(e) {
+        // CORS taint — draw placeholder
+        ctx.fillStyle = '#1e2235';
+        ctx.fillRect(col * TILE_SIZE, row * TILE_SIZE, TILE_SIZE, TILE_SIZE);
+      }
     } else {
       ctx.fillStyle = '#1a1d27';
       ctx.fillRect(col * TILE_SIZE, row * TILE_SIZE, TILE_SIZE, TILE_SIZE);
     }
   });
 
+  if (!anyLoaded) {
+    // CORS blocked — show coordinates text as fallback
+    ctx.fillStyle = '#1a1d27';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.fillStyle = '#9099c4';
+    ctx.font = '14px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(`📍 ${s.lat.toFixed(5)}, ${s.lon.toFixed(5)}`, canvas.width/2, canvas.height/2 - 10);
+    ctx.fillText('(תמונת לוויין חסומה על ידי CORS)', canvas.width/2, canvas.height/2 + 14);
+  }
+
+  // Cache the base tiles (without arrow)
+  try {
+    tileCache.set(cacheKey, ctx.getImageData(0, 0, canvas.width, canvas.height));
+  } catch(e) { /* can't cache tainted canvas */ }
+
   loading.style.display = 'none';
 
-  // Draw arrow if needed
   if (arrowOn) drawArrowOnCanvas(ctx, s.azimuth_to_dome, canvas.width, canvas.height);
 }
 
@@ -966,12 +1003,18 @@ function drawArrowOnCanvas(ctx, azimuth, w, h) {
 
 function redrawCanvas() {
   if (selectedIdx === null) return;
-  const s = filtered[selectedIdx];
-  const canvas = document.getElementById('detail-canvas');
-  const ctx    = canvas.getContext('2d');
-  // Re-fetch is expensive; just re-draw arrow on existing pixels
-  // But we need a clean copy — reload
-  loadSatImage(s);
+  const s       = filtered[selectedIdx];
+  const canvas  = document.getElementById('detail-canvas');
+  const ctx     = canvas.getContext('2d');
+  const cacheKey = `${s.osm_id}_${currentLayer}`;
+
+  if (tileCache.has(cacheKey)) {
+    // Restore base tiles from cache, then redraw arrow
+    ctx.putImageData(tileCache.get(cacheKey), 0, 0);
+    if (arrowOn) drawArrowOnCanvas(ctx, s.azimuth_to_dome, canvas.width, canvas.height);
+  } else {
+    loadSatImage(s);
+  }
 }
 
 // ── UI events ─────────────────────────────────────────────────────────────────
