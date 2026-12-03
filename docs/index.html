@@ -618,48 +618,46 @@ function select(idx) {
   loadImage(s);
 }
 
-// ── Image display — local canvas OR govmap iframe ─────────────────────────────
+// ── Image display — local canvas OR supabase/govmap ──────────────────────────
 //
-//  IS_LOCAL=true  → load PNG from /img/<image_path>, draw on canvas, arrow overlay
-//  IS_LOCAL=false → load govmap iframe, arrow drawn on overlay canvas
+//  Priority:
+//  1. IS_LOCAL + image exists on disk  → /img/<path>
+//  2. s.supabase_url exists            → Supabase Storage JPEG
+//  3. fallback                         → govmap iframe
 //
 const frame     = document.getElementById('govmap-frame');
 const imgCanvas = document.getElementById('img-canvas');
 const arrCanvas = document.getElementById('arrow-canvas');
 
-if (IS_LOCAL) {
-  frame.style.display = 'none';
-} else {
-  imgCanvas.style.display = 'none';
-}
-
-// Cache: osm_id → ImageData (pixels without arrow, local mode only)
+// Cache: osm_id → ImageData (pixels without arrow)
 const tileCache = new Map();
+
+function imageSource(s) {
+  if (IS_LOCAL && s.image_path) return { type: 'canvas', url: '/img/' + s.image_path };
+  if (s.supabase_url)           return { type: 'canvas', url: s.supabase_url };
+  return { type: 'iframe' };
+}
 
 function loadImage(s) {
   document.getElementById('govmap-loading').classList.remove('hidden');
-  if (IS_LOCAL) loadLocalImage(s);
-  else          loadGovmapIframe(s);
+  const src = imageSource(s);
+  if (src.type === 'canvas') {
+    frame.style.display     = 'none';
+    imgCanvas.style.display = 'block';
+    loadCanvasImage(s, src.url);
+  } else {
+    imgCanvas.style.display = 'none';
+    frame.style.display     = 'block';
+    loadGovmapIframe(s);
+  }
 }
 
-// ── Local mode ────────────────────────────────────────────────────────────────
-function loadLocalImage(s) {
+// ── Canvas image (local disk or Supabase URL) ─────────────────────────────────
+function loadCanvasImage(s, url) {
   const loading = document.getElementById('govmap-loading');
   const ctx     = imgCanvas.getContext('2d');
   sizeCanvas(imgCanvas);
   sizeCanvas(arrCanvas);
-
-  if (!s.image_path) {
-    loading.classList.add('hidden');
-    ctx.fillStyle = '#1a1d27';
-    ctx.fillRect(0, 0, imgCanvas.width, imgCanvas.height);
-    ctx.fillStyle = '#9099c4';
-    ctx.font = '14px sans-serif';
-    ctx.textAlign = 'center';
-    ctx.fillText('אין תמונה לבית כנסת זה', imgCanvas.width / 2, imgCanvas.height / 2);
-    clearCanvas(arrCanvas);
-    return;
-  }
 
   if (tileCache.has(s.osm_id)) {
     ctx.putImageData(tileCache.get(s.osm_id), 0, 0);
@@ -669,6 +667,7 @@ function loadLocalImage(s) {
   }
 
   const img = new Image();
+  img.crossOrigin = 'anonymous';
   img.onload = () => {
     sizeCanvas(imgCanvas);
     const scale = Math.max(imgCanvas.width / img.width, imgCanvas.height / img.height);
@@ -677,21 +676,18 @@ function loadLocalImage(s) {
     ctx.clearRect(0, 0, imgCanvas.width, imgCanvas.height);
     ctx.drawImage(img, dx, dy, dw, dh);
     try { tileCache.set(s.osm_id, ctx.getImageData(0, 0, imgCanvas.width, imgCanvas.height)); }
-    catch(e) { /* tainted */ }
+    catch(e) { /* tainted — download won't work but display is fine */ }
     loading.classList.add('hidden');
     if (arrowOn) drawArrow(s.azimuth_to_dome);
   };
   img.onerror = () => {
+    // Image URL failed — fall back to govmap iframe
     loading.classList.add('hidden');
-    ctx.fillStyle = '#1a1d27';
-    ctx.fillRect(0, 0, imgCanvas.width, imgCanvas.height);
-    ctx.fillStyle = '#f56c6c';
-    ctx.font = '13px sans-serif';
-    ctx.textAlign = 'center';
-    ctx.fillText('שגיאה בטעינת התמונה', imgCanvas.width / 2, imgCanvas.height / 2);
-    clearCanvas(arrCanvas);
+    imgCanvas.style.display = 'none';
+    frame.style.display     = 'block';
+    loadGovmapIframe(s);
   };
-  img.src = '/img/' + s.image_path;
+  img.src = url;
 }
 
 // ── Remote mode ───────────────────────────────────────────────────────────────
@@ -766,9 +762,9 @@ function drawArrow(azimuth) {
 
 function redrawArrow() {
   if (selectedIdx === null) return;
-  const s = filtered[selectedIdx];
-  if (IS_LOCAL && tileCache.has(s.osm_id)) {
-    // Restore base image from cache, then redraw arrow
+  const s   = filtered[selectedIdx];
+  const src = imageSource(s);
+  if (src.type === 'canvas' && tileCache.has(s.osm_id)) {
     imgCanvas.getContext('2d').putImageData(tileCache.get(s.osm_id), 0, 0);
   }
   sizeCanvas(arrCanvas);
@@ -786,14 +782,17 @@ document.querySelectorAll('.layer-btn').forEach(btn => {
   });
 });
 
-// govmap background toggle (remote mode only)
+// govmap background toggle — only relevant when showing iframe
 document.getElementById('layer-toggle').addEventListener('change', e => {
   govmapSat = e.target.checked;
-  if (!IS_LOCAL && selectedIdx !== null) loadGovmapIframe(filtered[selectedIdx]);
+  if (selectedIdx !== null) {
+    const s = filtered[selectedIdx];
+    if (imageSource(s).type === 'iframe') loadGovmapIframe(s);
+  }
 });
 
-// Hide layer toggle when local (not relevant)
-if (IS_LOCAL) document.getElementById('layer-toggle-label').style.display = 'none';
+// Hide layer toggle when not in iframe mode (will re-show on first iframe load)
+document.getElementById('layer-toggle-label').style.display = 'none';
 
 document.getElementById('search-input').addEventListener('input', e => {
   searchQuery = e.target.value.trim(); applyFilters();
