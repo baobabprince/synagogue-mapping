@@ -1,0 +1,1069 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>מיפוי בתי כנסת בישראל 🕍</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"/>
+<link rel="stylesheet" href="https://unpkg.com/leaflet.markercluster@1.5.3/dist/MarkerCluster.css"/>
+<link rel="stylesheet" href="https://unpkg.com/leaflet.markercluster@1.5.3/dist/MarkerCluster.Default.css"/>
+<style>
+  :root {
+    --bg: #0f1117;
+    --surface: #1a1d27;
+    --surface2: #22263a;
+    --border: #2e3350;
+    --accent: #6c8ef5;
+    --accent2: #f5a623;
+    --text: #e8eaf6;
+    --text2: #9099c4;
+    --success: #4caf8a;
+    --danger: #f56c6c;
+    --panel-w: 380px;
+    --radius: 12px;
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+
+  body {
+    font-family: 'Segoe UI', system-ui, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    height: 100dvh;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  /* ── Header ──────────────────────────────────────────────────────── */
+  header {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 10px 16px;
+    background: var(--surface);
+    border-bottom: 1px solid var(--border);
+    flex-shrink: 0;
+    z-index: 1000;
+  }
+
+  header h1 { font-size: 1.1rem; font-weight: 700; letter-spacing: 0.3px; }
+  header h1 span { color: var(--accent); }
+
+  .header-stats {
+    display: flex;
+    gap: 16px;
+    margin-right: auto;
+    font-size: 0.78rem;
+    color: var(--text2);
+  }
+  .header-stats b { color: var(--text); }
+
+  .btn-icon {
+    background: var(--surface2);
+    border: 1px solid var(--border);
+    color: var(--text);
+    border-radius: 8px;
+    padding: 6px 10px;
+    cursor: pointer;
+    font-size: 0.8rem;
+    transition: background 0.15s;
+  }
+  .btn-icon:hover { background: var(--border); }
+
+  /* ── Main layout ─────────────────────────────────────────────────── */
+  .main {
+    display: flex;
+    flex: 1;
+    overflow: hidden;
+    position: relative;
+  }
+
+  /* ── Sidebar ─────────────────────────────────────────────────────── */
+  #sidebar {
+    width: var(--panel-w);
+    background: var(--surface);
+    border-left: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    flex-shrink: 0;
+    transition: width 0.25s ease;
+    z-index: 500;
+  }
+
+  #sidebar.collapsed { width: 0; overflow: hidden; }
+
+  .sidebar-header {
+    padding: 12px 14px;
+    border-bottom: 1px solid var(--border);
+    flex-shrink: 0;
+  }
+
+  .sidebar-header h2 { font-size: 0.85rem; color: var(--text2); font-weight: 600; margin-bottom: 8px; }
+
+  .search-box {
+    position: relative;
+  }
+  .search-box input {
+    width: 100%;
+    background: var(--surface2);
+    border: 1px solid var(--border);
+    color: var(--text);
+    border-radius: 8px;
+    padding: 7px 10px 7px 32px;
+    font-size: 0.85rem;
+    outline: none;
+    transition: border-color 0.15s;
+  }
+  .search-box input:focus { border-color: var(--accent); }
+  .search-box .icon {
+    position: absolute;
+    left: 9px;
+    top: 50%;
+    transform: translateY(-50%);
+    color: var(--text2);
+    font-size: 0.85rem;
+    pointer-events: none;
+  }
+
+  .filters {
+    display: flex;
+    gap: 6px;
+    padding: 8px 14px;
+    border-bottom: 1px solid var(--border);
+    flex-shrink: 0;
+    flex-wrap: wrap;
+  }
+
+  .filter-chip {
+    background: var(--surface2);
+    border: 1px solid var(--border);
+    color: var(--text2);
+    border-radius: 20px;
+    padding: 3px 10px;
+    font-size: 0.75rem;
+    cursor: pointer;
+    transition: all 0.15s;
+    white-space: nowrap;
+  }
+  .filter-chip.active {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: #fff;
+  }
+
+  #synagogue-list {
+    flex: 1;
+    overflow-y: auto;
+    scrollbar-width: thin;
+    scrollbar-color: var(--border) transparent;
+  }
+
+  .list-item {
+    padding: 10px 14px;
+    border-bottom: 1px solid var(--border);
+    cursor: pointer;
+    transition: background 0.1s;
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+  }
+  .list-item:hover { background: var(--surface2); }
+  .list-item.selected { background: rgba(108,142,245,0.12); border-right: 3px solid var(--accent); }
+
+  .list-item-icon {
+    font-size: 1.1rem;
+    flex-shrink: 0;
+    margin-top: 1px;
+  }
+  .list-item-body { flex: 1; min-width: 0; }
+  .list-item-name {
+    font-size: 0.85rem;
+    font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .list-item-meta {
+    font-size: 0.72rem;
+    color: var(--text2);
+    margin-top: 2px;
+    display: flex;
+    gap: 10px;
+  }
+  .badge {
+    font-size: 0.65rem;
+    padding: 1px 6px;
+    border-radius: 10px;
+    font-weight: 600;
+    flex-shrink: 0;
+    align-self: flex-start;
+    margin-top: 2px;
+  }
+  .badge-ok { background: rgba(76,175,138,0.2); color: var(--success); }
+  .badge-fail { background: rgba(245,108,108,0.2); color: var(--danger); }
+
+  /* ── Map ─────────────────────────────────────────────────────────── */
+  #map {
+    flex: 1;
+    z-index: 1;
+  }
+
+  /* ── Detail panel ────────────────────────────────────────────────── */
+  #detail {
+    position: absolute;
+    bottom: 20px;
+    right: calc(var(--panel-w) + 16px);
+    width: 340px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    box-shadow: 0 8px 32px rgba(0,0,0,0.5);
+    overflow: hidden;
+    z-index: 600;
+    display: none;
+  }
+  #detail.visible { display: block; }
+
+  .detail-close {
+    position: absolute;
+    top: 8px;
+    left: 8px;
+    background: rgba(0,0,0,0.4);
+    border: none;
+    color: var(--text);
+    border-radius: 50%;
+    width: 24px;
+    height: 24px;
+    cursor: pointer;
+    font-size: 0.8rem;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    z-index: 1;
+  }
+  .detail-close:hover { background: rgba(0,0,0,0.7); }
+
+  .detail-image-wrap {
+    position: relative;
+    width: 100%;
+    height: 200px;
+    background: var(--surface2);
+    overflow: hidden;
+  }
+
+  #detail-canvas {
+    width: 100%;
+    height: 100%;
+    display: block;
+  }
+
+  .detail-img-loading {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    color: var(--text2);
+    font-size: 0.8rem;
+  }
+
+  .spinner {
+    width: 28px; height: 28px;
+    border: 3px solid var(--border);
+    border-top-color: var(--accent);
+    border-radius: 50%;
+    animation: spin 0.8s linear infinite;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  .detail-info {
+    padding: 12px 14px;
+  }
+  .detail-name {
+    font-size: 1rem;
+    font-weight: 700;
+    margin-bottom: 8px;
+    line-height: 1.3;
+  }
+
+  .detail-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+    margin-bottom: 10px;
+  }
+  .detail-stat {
+    background: var(--surface2);
+    border-radius: 8px;
+    padding: 7px 10px;
+  }
+  .detail-stat-label {
+    font-size: 0.65rem;
+    color: var(--text2);
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+    margin-bottom: 2px;
+  }
+  .detail-stat-value {
+    font-size: 0.9rem;
+    font-weight: 700;
+    color: var(--text);
+  }
+
+  .detail-addr {
+    font-size: 0.75rem;
+    color: var(--text2);
+    margin-bottom: 10px;
+    display: flex;
+    gap: 6px;
+    align-items: flex-start;
+  }
+
+  /* Arrow controls */
+  .arrow-controls {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 14px;
+    background: var(--surface2);
+    border-top: 1px solid var(--border);
+    flex-wrap: wrap;
+  }
+  .arrow-controls label {
+    font-size: 0.75rem;
+    color: var(--text2);
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    cursor: pointer;
+  }
+  input[type=range] {
+    width: 70px;
+    accent-color: var(--accent);
+  }
+  input[type=color] {
+    width: 24px; height: 24px;
+    border: none;
+    border-radius: 4px;
+    padding: 0;
+    cursor: pointer;
+    background: none;
+  }
+  .toggle {
+    position: relative;
+    width: 32px;
+    height: 18px;
+    flex-shrink: 0;
+  }
+  .toggle input { display: none; }
+  .toggle-track {
+    position: absolute;
+    inset: 0;
+    background: var(--border);
+    border-radius: 10px;
+    transition: background 0.2s;
+    cursor: pointer;
+  }
+  .toggle input:checked + .toggle-track { background: var(--accent); }
+  .toggle-thumb {
+    position: absolute;
+    top: 3px; left: 3px;
+    width: 12px; height: 12px;
+    background: white;
+    border-radius: 50%;
+    transition: transform 0.2s;
+    pointer-events: none;
+  }
+  .toggle input:checked ~ .toggle-thumb { transform: translateX(14px); }
+
+  .detail-nav {
+    display: flex;
+    gap: 6px;
+    padding: 8px 14px;
+    border-top: 1px solid var(--border);
+  }
+  .detail-nav button {
+    flex: 1;
+    background: var(--surface2);
+    border: 1px solid var(--border);
+    color: var(--text);
+    border-radius: 7px;
+    padding: 6px;
+    cursor: pointer;
+    font-size: 0.8rem;
+    transition: background 0.15s;
+  }
+  .detail-nav button:hover:not(:disabled) { background: var(--border); }
+  .detail-nav button:disabled { opacity: 0.35; cursor: default; }
+
+  /* download btn */
+  .btn-download {
+    display: block;
+    width: calc(100% - 28px);
+    margin: 0 14px 10px;
+    background: var(--accent);
+    border: none;
+    color: white;
+    border-radius: 8px;
+    padding: 7px;
+    cursor: pointer;
+    font-size: 0.8rem;
+    font-weight: 600;
+    transition: opacity 0.15s;
+    text-align: center;
+  }
+  .btn-download:hover { opacity: 0.85; }
+
+  /* ── Map controls ────────────────────────────────────────────────── */
+  .map-layer-ctrl {
+    position: absolute;
+    top: 10px;
+    right: calc(var(--panel-w) + 10px);
+    z-index: 400;
+    display: flex;
+    gap: 4px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 4px;
+  }
+  .layer-btn {
+    background: transparent;
+    border: none;
+    color: var(--text2);
+    padding: 5px 10px;
+    border-radius: 6px;
+    cursor: pointer;
+    font-size: 0.75rem;
+    transition: all 0.15s;
+  }
+  .layer-btn.active {
+    background: var(--accent);
+    color: white;
+  }
+
+  /* ── Tooltip ─────────────────────────────────────────────────────── */
+  .leaflet-tooltip {
+    background: var(--surface) !important;
+    border: 1px solid var(--border) !important;
+    color: var(--text) !important;
+    border-radius: 6px !important;
+    font-size: 0.75rem !important;
+    padding: 4px 8px !important;
+    white-space: nowrap;
+    box-shadow: 0 2px 8px rgba(0,0,0,0.4) !important;
+  }
+  .leaflet-tooltip-top::before { border-top-color: var(--border) !important; }
+
+  /* ── Dome marker ─────────────────────────────────────────────────── */
+  .dome-icon {
+    background: rgba(245,166,35,0.9);
+    border: 2px solid #f5a623;
+    border-radius: 50%;
+    width: 16px !important;
+    height: 16px !important;
+    box-shadow: 0 0 10px rgba(245,166,35,0.6);
+  }
+
+  /* ── Loading overlay ─────────────────────────────────────────────── */
+  #loading-overlay {
+    position: fixed;
+    inset: 0;
+    background: var(--bg);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 16px;
+    z-index: 9999;
+    transition: opacity 0.4s;
+  }
+  #loading-overlay.hidden { opacity: 0; pointer-events: none; }
+  #loading-overlay h2 { font-size: 1.1rem; color: var(--text2); }
+  #load-progress {
+    width: 220px;
+    height: 4px;
+    background: var(--border);
+    border-radius: 2px;
+    overflow: hidden;
+  }
+  #load-bar {
+    height: 100%;
+    background: var(--accent);
+    width: 0%;
+    transition: width 0.3s;
+  }
+
+  /* ── Responsive ──────────────────────────────────────────────────── */
+  @media (max-width: 700px) {
+    :root { --panel-w: 100vw; }
+    #sidebar { position: absolute; top: 0; right: 0; height: 100%; z-index: 700; }
+    #sidebar.collapsed { width: 0; }
+    #detail { right: 8px; bottom: 8px; width: calc(100vw - 16px); }
+    .map-layer-ctrl { right: 10px; }
+  }
+</style>
+</head>
+<body>
+
+<!-- Loading overlay -->
+<div id="loading-overlay">
+  <div style="font-size:2rem">🕍</div>
+  <h2>טוען נתונים…</h2>
+  <div id="load-progress"><div id="load-bar"></div></div>
+  <div id="load-status" style="font-size:0.75rem;color:var(--text2)"></div>
+</div>
+
+<!-- Header -->
+<header>
+  <span style="font-size:1.4rem">🕍</span>
+  <h1>מיפוי בתי כנסת <span>ישראל</span></h1>
+  <div class="header-stats">
+    <span>סה"כ: <b id="stat-total">-</b></span>
+    <span>✅ <b id="stat-done">-</b></span>
+    <span>📍 מוצג: <b id="stat-shown">-</b></span>
+  </div>
+  <button class="btn-icon" id="toggle-sidebar-btn" title="סרגל צד">☰</button>
+</header>
+
+<div class="main">
+  <!-- Map -->
+  <div id="map"></div>
+
+  <!-- Layer switcher -->
+  <div class="map-layer-ctrl">
+    <button class="layer-btn active" data-layer="sat">🛰 לוויין</button>
+    <button class="layer-btn" data-layer="osm">🗺 מפה</button>
+  </div>
+
+  <!-- Detail panel -->
+  <div id="detail">
+    <button class="detail-close" id="detail-close">✕</button>
+    <div class="detail-image-wrap">
+      <canvas id="detail-canvas"></canvas>
+      <div class="detail-img-loading" id="img-loading">
+        <div class="spinner"></div>
+        <span>טוען תמונת לוויין…</span>
+      </div>
+    </div>
+    <div class="detail-info">
+      <div class="detail-name" id="detail-name">-</div>
+      <div class="detail-addr" id="detail-addr"></div>
+      <div class="detail-grid">
+        <div class="detail-stat">
+          <div class="detail-stat-label">🧭 אזימוט לכיפה</div>
+          <div class="detail-stat-value" id="detail-az">-</div>
+        </div>
+        <div class="detail-stat">
+          <div class="detail-stat-label">📏 מרחק</div>
+          <div class="detail-stat-value" id="detail-dist">-</div>
+        </div>
+        <div class="detail-stat">
+          <div class="detail-stat-label">🏙 עיר</div>
+          <div class="detail-stat-value" id="detail-city">-</div>
+        </div>
+        <div class="detail-stat">
+          <div class="detail-stat-label"># OSM ID</div>
+          <div class="detail-stat-value" id="detail-id" style="font-size:0.72rem"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Arrow controls -->
+    <div class="arrow-controls">
+      <label>
+        <span class="toggle">
+          <input type="checkbox" id="arrow-toggle" checked>
+          <div class="toggle-track"></div>
+          <div class="toggle-thumb"></div>
+        </span>
+        חץ כיוון
+      </label>
+      <label>
+        צבע <input type="color" id="arrow-color" value="#FFD700">
+      </label>
+      <label>
+        עובי <input type="range" id="arrow-width" min="1" max="10" value="4">
+      </label>
+    </div>
+
+    <button class="btn-download" id="btn-download">⬇ הורד תמונה</button>
+
+    <div class="detail-nav">
+      <button id="btn-prev">← הקודם</button>
+      <button id="btn-next">הבא →</button>
+    </div>
+  </div>
+
+  <!-- Sidebar -->
+  <div id="sidebar">
+    <div class="sidebar-header">
+      <h2>חיפוש וסינון</h2>
+      <div class="search-box">
+        <span class="icon">🔍</span>
+        <input type="text" id="search-input" placeholder="חפש לפי שם, עיר…" autocomplete="off">
+      </div>
+    </div>
+    <div class="filters" id="filter-chips">
+      <div class="filter-chip active" data-filter="all">הכל</div>
+      <div class="filter-chip" data-filter="completed">✅ הורד</div>
+      <div class="filter-chip" data-filter="failed">❌ נכשל</div>
+    </div>
+    <div id="synagogue-list"></div>
+  </div>
+</div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="https://unpkg.com/leaflet.markercluster@1.5.3/dist/leaflet.markercluster.js"></script>
+<script>
+// ── Constants ────────────────────────────────────────────────────────────────
+const DOME = [31.7781, 35.2354];
+const ZOOM = 17;
+const GRID = 3;
+const SAT_TMPL = 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}';
+const OSM_TMPL = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
+const TILE_SIZE = 256;
+
+// ── State ────────────────────────────────────────────────────────────────────
+let synagogues = [];
+let filtered   = [];
+let selectedIdx = null;    // index into filtered[]
+let currentLayer = 'sat';
+let arrowOn    = true;
+let arrowColor = '#FFD700';
+let arrowWidth = 4;
+
+// ── Map init ─────────────────────────────────────────────────────────────────
+const map = L.map('map', {
+  center: [31.5, 35.0],
+  zoom: 8,
+  zoomControl: true,
+  attributionControl: true,
+});
+
+const satLayer = L.tileLayer(
+  'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+  { attribution: 'ESRI World Imagery', maxZoom: 19 }
+).addTo(map);
+
+const osmLayer = L.tileLayer(
+  'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',
+  { attribution: '© OpenStreetMap contributors', maxZoom: 19 }
+);
+
+// Dome marker
+L.circleMarker(DOME, {
+  radius: 9,
+  color: '#f5a623',
+  fillColor: '#f5a623',
+  fillOpacity: 0.9,
+  weight: 2,
+}).addTo(map).bindTooltip('כיפת הסלע', { permanent: false });
+
+// Cluster layer
+const clusters = L.markerClusterGroup({
+  maxClusterRadius: 40,
+  spiderfyOnMaxZoom: true,
+  showCoverageOnHover: false,
+  iconCreateFunction(cluster) {
+    const c = cluster.getChildCount();
+    const size = c > 100 ? 42 : c > 10 ? 34 : 26;
+    return L.divIcon({
+      html: `<div style="
+        background:rgba(108,142,245,0.85);
+        border:2px solid #6c8ef5;
+        border-radius:50%;
+        width:${size}px;height:${size}px;
+        display:flex;align-items:center;justify-content:center;
+        color:white;font-size:${size > 36 ? 11 : 10}px;font-weight:700;
+        box-shadow:0 2px 8px rgba(0,0,0,0.4)
+      ">${c}</div>`,
+      iconSize: [size, size],
+      className: '',
+    });
+  },
+});
+map.addLayer(clusters);
+
+// ── Load data ─────────────────────────────────────────────────────────────────
+async function loadData() {
+  setLoadStatus('טוען נתונים...');
+  setLoadBar(10);
+  const resp = await fetch('data.json');
+  const data = await resp.json();
+  setLoadBar(50);
+  setLoadStatus(`עיבוד ${data.length.toLocaleString()} בתי כנסת…`);
+  synagogues = data;
+  setLoadBar(70);
+  applyFilters();
+  setLoadBar(100);
+  document.getElementById('loading-overlay').classList.add('hidden');
+  updateStats();
+}
+
+function setLoadBar(pct) {
+  document.getElementById('load-bar').style.width = pct + '%';
+}
+function setLoadStatus(msg) {
+  document.getElementById('load-status').textContent = msg;
+}
+
+// ── Filtering & rendering ─────────────────────────────────────────────────────
+let activeFilter = 'all';
+let searchQuery  = '';
+
+function applyFilters() {
+  filtered = synagogues.filter(s => {
+    if (activeFilter === 'completed' && s.status !== 'completed') return false;
+    if (activeFilter === 'failed'    && s.status !== 'failed')    return false;
+    if (searchQuery) {
+      const q = searchQuery;
+      if (!s.name.includes(q) && !s.city.includes(q) && !s.address.includes(q)) return false;
+    }
+    return true;
+  });
+
+  renderMarkers();
+  renderList();
+  updateStats();
+}
+
+// Keep marker references to allow click programmatically
+const markerMap = new Map(); // osm_id → marker
+
+function renderMarkers() {
+  clusters.clearLayers();
+  markerMap.clear();
+
+  filtered.forEach((s, i) => {
+    const isOk = s.status === 'completed';
+    const marker = L.circleMarker([s.lat, s.lon], {
+      radius: 6,
+      color: isOk ? '#6c8ef5' : '#f56c6c',
+      fillColor: isOk ? '#6c8ef5' : '#f56c6c',
+      fillOpacity: 0.75,
+      weight: 1.5,
+    });
+
+    marker.bindTooltip(s.name || 'ללא שם', { direction: 'top', offset: [0, -4] });
+    marker.on('click', () => selectSynagogue(i));
+    markerMap.set(s.osm_id, { marker, idx: i });
+    clusters.addLayer(marker);
+  });
+}
+
+function renderList() {
+  const list = document.getElementById('synagogue-list');
+  // Virtual list — show first 200, load more on scroll
+  renderListChunk(list, 0, 200);
+  list.onscroll = () => {
+    const atBottom = list.scrollTop + list.clientHeight >= list.scrollHeight - 80;
+    if (atBottom) {
+      const current = list.querySelectorAll('.list-item').length;
+      if (current < filtered.length) renderListChunk(list, current, current + 100, true);
+    }
+  };
+}
+
+function renderListChunk(container, start, end, append = false) {
+  if (!append) container.innerHTML = '';
+  const frag = document.createDocumentFragment();
+  for (let i = start; i < Math.min(end, filtered.length); i++) {
+    const s = filtered[i];
+    const item = document.createElement('div');
+    item.className = 'list-item' + (i === selectedIdx ? ' selected' : '');
+    item.dataset.idx = i;
+    item.innerHTML = `
+      <div class="list-item-icon">${s.status === 'completed' ? '🕍' : '📍'}</div>
+      <div class="list-item-body">
+        <div class="list-item-name">${s.name || 'ללא שם'}</div>
+        <div class="list-item-meta">
+          <span>${s.city || '—'}</span>
+          <span>${s.distance_to_dome_km} ק"מ</span>
+          <span>${s.azimuth_to_dome}°</span>
+        </div>
+      </div>
+      <div class="badge ${s.status === 'completed' ? 'badge-ok' : 'badge-fail'}">
+        ${s.status === 'completed' ? '✅' : '❌'}
+      </div>`;
+    item.addEventListener('click', () => selectSynagogue(i));
+    frag.appendChild(item);
+  }
+  container.appendChild(frag);
+}
+
+function updateStats() {
+  const done = synagogues.filter(s => s.status === 'completed').length;
+  document.getElementById('stat-total').textContent = synagogues.length.toLocaleString();
+  document.getElementById('stat-done').textContent  = done.toLocaleString();
+  document.getElementById('stat-shown').textContent = filtered.length.toLocaleString();
+}
+
+// ── Selection ─────────────────────────────────────────────────────────────────
+async function selectSynagogue(idx) {
+  selectedIdx = idx;
+  const s = filtered[idx];
+
+  // Update list highlight
+  document.querySelectorAll('.list-item').forEach(el => {
+    el.classList.toggle('selected', +el.dataset.idx === idx);
+  });
+
+  // Scroll list item into view
+  const el = document.querySelector(`.list-item[data-idx="${idx}"]`);
+  if (el) el.scrollIntoView({ block: 'nearest' });
+
+  // Pan map
+  map.setView([s.lat, s.lon], Math.max(map.getZoom(), 15), { animate: true });
+
+  // Show detail
+  document.getElementById('detail').classList.add('visible');
+
+  // Fill info
+  document.getElementById('detail-name').textContent = s.name || 'ללא שם';
+  document.getElementById('detail-az').textContent   = s.azimuth_to_dome + '°';
+  document.getElementById('detail-dist').textContent = s.distance_to_dome_km + ' ק"מ';
+  document.getElementById('detail-city').textContent = s.city || '—';
+  document.getElementById('detail-id').textContent   = s.osm_id;
+
+  const addr = s.address ? `📍 ${s.city ? s.city + ', ' : ''}${s.address}` : (s.city ? `📍 ${s.city}` : '');
+  document.getElementById('detail-addr').textContent = addr;
+
+  // Nav buttons
+  document.getElementById('btn-prev').disabled = idx <= 0;
+  document.getElementById('btn-next').disabled = idx >= filtered.length - 1;
+
+  // Load image
+  await loadSatImage(s);
+}
+
+// ── Tile-based satellite image (on-demand) ────────────────────────────────────
+function deg2tile(lat, lon, z) {
+  const n = Math.pow(2, z);
+  const x = Math.floor((lon + 180) / 360 * n);
+  const latR = lat * Math.PI / 180;
+  const y = Math.floor((1 - Math.log(Math.tan(latR) + 1 / Math.cos(latR)) / Math.PI) / 2 * n);
+  return { x, y };
+}
+
+async function fetchTile(url) {
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload  = () => resolve(img);
+    img.onerror = () => resolve(null);
+    img.src = url;
+  });
+}
+
+let currentOsmId = null;
+
+async function loadSatImage(s) {
+  const canvas = document.getElementById('detail-canvas');
+  const loading = document.getElementById('img-loading');
+  const ctx = canvas.getContext('2d');
+
+  loading.style.display = 'flex';
+  currentOsmId = s.osm_id;
+
+  const half = Math.floor(GRID / 2);
+  const { x: cx, y: cy } = deg2tile(s.lat, s.lon, ZOOM);
+  const total = GRID * GRID;
+  canvas.width  = TILE_SIZE * GRID;
+  canvas.height = TILE_SIZE * GRID;
+
+  // Fetch all tiles in parallel
+  const tmpl = currentLayer === 'sat' ? SAT_TMPL : OSM_TMPL;
+  const fetches = [];
+  for (let dy = -half; dy <= half; dy++) {
+    for (let dx = -half; dx <= half; dx++) {
+      const url = tmpl
+        .replace('{z}', ZOOM)
+        .replace('{y}', cy + dy)
+        .replace('{x}', cx + dx);
+      fetches.push({ dx, dy, url });
+    }
+  }
+
+  const results = await Promise.all(
+    fetches.map(async ({ dx, dy, url }) => ({ dx, dy, img: await fetchTile(url) }))
+  );
+
+  // Check still selected
+  if (s.osm_id !== currentOsmId) return;
+
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+  // Draw tiles
+  results.forEach(({ dx, dy, img }) => {
+    const col = dx + half;
+    const row = dy + half;
+    if (img) {
+      ctx.drawImage(img, col * TILE_SIZE, row * TILE_SIZE, TILE_SIZE, TILE_SIZE);
+    } else {
+      ctx.fillStyle = '#1a1d27';
+      ctx.fillRect(col * TILE_SIZE, row * TILE_SIZE, TILE_SIZE, TILE_SIZE);
+    }
+  });
+
+  loading.style.display = 'none';
+
+  // Draw arrow if needed
+  if (arrowOn) drawArrowOnCanvas(ctx, s.azimuth_to_dome, canvas.width, canvas.height);
+}
+
+function drawArrowOnCanvas(ctx, azimuth, w, h) {
+  const cx = w / 2, cy = h / 2;
+  const angle = azimuth * Math.PI / 180;
+  const len   = Math.min(w, h) * 0.28;
+  const offset = 18;
+
+  const sx = cx + offset * Math.sin(angle);
+  const sy = cy - offset * Math.cos(angle);
+  const ex = cx + len * Math.sin(angle);
+  const ey = cy - len * Math.cos(angle);
+
+  ctx.save();
+  ctx.strokeStyle = arrowColor;
+  ctx.fillStyle   = arrowColor;
+  ctx.lineWidth   = arrowWidth;
+  ctx.lineCap     = 'round';
+
+  // Shadow for visibility
+  ctx.shadowColor   = 'rgba(0,0,0,0.6)';
+  ctx.shadowBlur    = 6;
+  ctx.shadowOffsetX = 1;
+  ctx.shadowOffsetY = 1;
+
+  // Shaft
+  ctx.beginPath();
+  ctx.moveTo(sx, sy);
+  ctx.lineTo(ex, ey);
+  ctx.stroke();
+
+  // Arrowhead
+  const headLen   = arrowWidth * 4 + 6;
+  const headAngle = 0.5;
+  ctx.beginPath();
+  ctx.moveTo(ex, ey);
+  ctx.lineTo(
+    ex - headLen * Math.sin(angle - headAngle),
+    ey + headLen * Math.cos(angle - headAngle)
+  );
+  ctx.lineTo(
+    ex - headLen * Math.sin(angle + headAngle),
+    ey + headLen * Math.cos(angle + headAngle)
+  );
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.restore();
+}
+
+function redrawCanvas() {
+  if (selectedIdx === null) return;
+  const s = filtered[selectedIdx];
+  const canvas = document.getElementById('detail-canvas');
+  const ctx    = canvas.getContext('2d');
+  // Re-fetch is expensive; just re-draw arrow on existing pixels
+  // But we need a clean copy — reload
+  loadSatImage(s);
+}
+
+// ── UI events ─────────────────────────────────────────────────────────────────
+
+// Layer switch
+document.querySelectorAll('.layer-btn').forEach(btn => {
+  btn.addEventListener('click', () => {
+    currentLayer = btn.dataset.layer;
+    document.querySelectorAll('.layer-btn').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+
+    if (currentLayer === 'sat') {
+      map.removeLayer(osmLayer);
+      map.addLayer(satLayer);
+    } else {
+      map.removeLayer(satLayer);
+      map.addLayer(osmLayer);
+    }
+
+    redrawCanvas();
+  });
+});
+
+// Search
+document.getElementById('search-input').addEventListener('input', e => {
+  searchQuery = e.target.value.trim();
+  applyFilters();
+});
+
+// Filter chips
+document.querySelectorAll('.filter-chip').forEach(chip => {
+  chip.addEventListener('click', () => {
+    activeFilter = chip.dataset.filter;
+    document.querySelectorAll('.filter-chip').forEach(c => c.classList.remove('active'));
+    chip.classList.add('active');
+    applyFilters();
+  });
+});
+
+// Arrow toggle
+document.getElementById('arrow-toggle').addEventListener('change', e => {
+  arrowOn = e.target.checked;
+  redrawCanvas();
+});
+
+document.getElementById('arrow-color').addEventListener('input', e => {
+  arrowColor = e.target.value;
+  redrawCanvas();
+});
+
+document.getElementById('arrow-width').addEventListener('input', e => {
+  arrowWidth = +e.target.value;
+  redrawCanvas();
+});
+
+// Close detail
+document.getElementById('detail-close').addEventListener('click', () => {
+  document.getElementById('detail').classList.remove('visible');
+  selectedIdx = null;
+  document.querySelectorAll('.list-item').forEach(el => el.classList.remove('selected'));
+});
+
+// Nav
+document.getElementById('btn-prev').addEventListener('click', () => {
+  if (selectedIdx > 0) selectSynagogue(selectedIdx - 1);
+});
+document.getElementById('btn-next').addEventListener('click', () => {
+  if (selectedIdx < filtered.length - 1) selectSynagogue(selectedIdx + 1);
+});
+
+// Download
+document.getElementById('btn-download').addEventListener('click', () => {
+  const canvas = document.getElementById('detail-canvas');
+  const s = filtered[selectedIdx];
+  const a = document.createElement('a');
+  a.download = `${s.osm_id}_${(s.name || 'synagogue').slice(0, 20)}.png`;
+  a.href = canvas.toDataURL('image/png');
+  a.click();
+});
+
+// Sidebar toggle
+document.getElementById('toggle-sidebar-btn').addEventListener('click', () => {
+  document.getElementById('sidebar').classList.toggle('collapsed');
+  // Reposition detail panel
+  const sidebarW = document.getElementById('sidebar').classList.contains('collapsed') ? 0 : getComputedStyle(document.documentElement).getPropertyValue('--panel-w');
+  document.getElementById('detail').style.right = `calc(${sidebarW} + 16px)`;
+});
+
+// ── Boot ──────────────────────────────────────────────────────────────────────
+loadData().catch(err => {
+  document.getElementById('load-status').textContent = 'שגיאה בטעינה: ' + err.message;
+});
+</script>
+</body>
+</html>
