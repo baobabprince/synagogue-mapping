@@ -31,7 +31,7 @@ An interactive tool for mapping and visualizing synagogues across Israel, with d
 
 ```bash
 # Clone the repository
-git clone <repository-url>
+git clone https://github.com/baobabprince/synagogue-mapping.git
 cd synagogue-mapping
 
 # Install dependencies
