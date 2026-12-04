@@ -75,7 +75,7 @@
   .btn-icon:hover { background: var(--border); }
 
   /* ── Main layout ── */
-  .main { display: flex; flex: 1; overflow: hidden; position: relative; }
+  .main { display: flex; flex: 1; overflow: hidden; position: relative; min-height: 0; }
 
   /* ── Sidebar ── */
   #sidebar {
@@ -156,7 +156,7 @@
   .badge-fail { background: rgba(245,108,108,.2); color: var(--danger); }
 
   /* ── Map ── */
-  #map { flex: 1; z-index: 1; }
+  #map { flex: 1; z-index: 1; min-height: 0; }
 
   /* ── Detail panel (right side, full height) ── */
   #detail {
@@ -842,159 +842,8 @@ document.getElementById('btn-download').addEventListener('click', () => {
 window.addEventListener('resize', redrawArrow);
 
 // ── Boot ──────────────────────────────────────────────────────────────────────
-loadData().catch(e => setStatus('שגיאה: ' + e.message));
-</script>
-</body>
-</html>
-let frameLoadTimer = null;
-
-function govmapUrl(s) {
-  const bg = govmapSat ? 2 : 0;
-  // c=lon,lat (note: govmap takes lon first)
-  return `https://www.govmap.gov.il/?c=${s.lon},${s.lat}&z=16&b=${bg}`;
-}
-
-function loadGovmap(s) {
-  const frame   = document.getElementById('govmap-frame');
-  const loading = document.getElementById('govmap-loading');
-
-  loading.classList.remove('hidden');
-  clearTimeout(frameLoadTimer);
-
-  frame.onload = () => {
-    loading.classList.add('hidden');
-    drawArrow(s.azimuth_to_dome);
-  };
-
-  // Fallback: hide spinner after 6s regardless
-  frameLoadTimer = setTimeout(() => {
-    loading.classList.add('hidden');
-    drawArrow(s.azimuth_to_dome);
-  }, 6000);
-
-  frame.src = govmapUrl(s);
-}
-
-// ── Arrow on canvas overlay ───────────────────────────────────────────────────
-function drawArrow(azimuth) {
-  const wrap   = document.querySelector('.govmap-wrap');
-  const canvas = document.getElementById('arrow-canvas');
-  const ctx    = canvas.getContext('2d');
-
-  const W = wrap.clientWidth;
-  const H = wrap.clientHeight;
-  canvas.width  = W;
-  canvas.height = H;
-  ctx.clearRect(0, 0, W, H);
-
-  if (!arrowOn) return;
-
-  const cx = W / 2, cy = H / 2;
-  const angle  = azimuth * Math.PI / 180;
-  const len    = Math.min(W, H) * 0.30;
-  const offset = 20;
-
-  const sx = cx + offset * Math.sin(angle);
-  const sy = cy - offset * Math.cos(angle);
-  const ex = cx + len * Math.sin(angle);
-  const ey = cy - len * Math.cos(angle);
-
-  ctx.save();
-  ctx.strokeStyle = arrowColor;
-  ctx.fillStyle   = arrowColor;
-  ctx.lineWidth   = arrowWidth;
-  ctx.lineCap     = 'round';
-  ctx.shadowColor   = 'rgba(0,0,0,0.65)';
-  ctx.shadowBlur    = 7;
-  ctx.shadowOffsetX = 1;
-  ctx.shadowOffsetY = 1;
-
-  // Shaft
-  ctx.beginPath();
-  ctx.moveTo(sx, sy);
-  ctx.lineTo(ex, ey);
-  ctx.stroke();
-
-  // Head
-  const hl = arrowWidth * 4 + 6;
-  const ha = 0.5;
-  ctx.beginPath();
-  ctx.moveTo(ex, ey);
-  ctx.lineTo(ex - hl * Math.sin(angle - ha), ey + hl * Math.cos(angle - ha));
-  ctx.lineTo(ex - hl * Math.sin(angle + ha), ey + hl * Math.cos(angle + ha));
-  ctx.closePath();
-  ctx.fill();
-
-  ctx.restore();
-}
-
-function redrawArrow() {
-  if (selectedIdx === null) return;
-  drawArrow(filtered[selectedIdx].azimuth_to_dome);
-}
-
-// ── UI events ─────────────────────────────────────────────────────────────────
-
-// Map layer switch
-document.querySelectorAll('.layer-btn').forEach(btn => {
-  btn.addEventListener('click', () => {
-    document.querySelectorAll('.layer-btn').forEach(b => b.classList.remove('active'));
-    btn.classList.add('active');
-    if (btn.dataset.layer === 'sat') {
-      map.removeLayer(osmTile); map.addLayer(satTile);
-    } else {
-      map.removeLayer(satTile); map.addLayer(osmTile);
-    }
-  });
-});
-
-// GovMap layer toggle (inside detail panel)
-document.getElementById('layer-toggle').addEventListener('change', e => {
-  govmapSat = e.target.checked;
-  if (selectedIdx !== null) loadGovmap(filtered[selectedIdx]);
-});
-
-// Search
-document.getElementById('search-input').addEventListener('input', e => {
-  searchQuery = e.target.value.trim();
-  applyFilters();
-});
-
-// Filter chips
-document.querySelectorAll('.chip').forEach(c => {
-  c.addEventListener('click', () => {
-    activeFilter = c.dataset.filter;
-    document.querySelectorAll('.chip').forEach(x => x.classList.remove('active'));
-    c.classList.add('active');
-    applyFilters();
-  });
-});
-
-// Arrow controls
-document.getElementById('arrow-toggle').addEventListener('change', e => { arrowOn = e.target.checked; redrawArrow(); });
-document.getElementById('arrow-color').addEventListener('input',   e => { arrowColor = e.target.value;  redrawArrow(); });
-document.getElementById('arrow-width').addEventListener('input',   e => { arrowWidth = +e.target.value; redrawArrow(); });
-
-// Close detail
-document.getElementById('detail-close').addEventListener('click', () => {
-  document.getElementById('detail').classList.remove('visible');
-  selectedIdx = null;
-  document.querySelectorAll('.list-item').forEach(el => el.classList.remove('selected'));
-});
-
-// Nav
-document.getElementById('btn-prev').addEventListener('click', () => { if (selectedIdx > 0) select(selectedIdx - 1); });
-document.getElementById('btn-next').addEventListener('click', () => { if (selectedIdx < filtered.length - 1) select(selectedIdx + 1); });
-
-// Sidebar toggle
-document.getElementById('toggle-sidebar-btn').addEventListener('click', () => {
-  document.getElementById('sidebar').classList.toggle('collapsed');
-});
-
-// Redraw arrow on window resize
-window.addEventListener('resize', redrawArrow);
-
-// ── Boot ──────────────────────────────────────────────────────────────────────
+// Force Leaflet to remeasure its container after the flex layout has settled
+setTimeout(() => map.invalidateSize(), 100);
 loadData().catch(e => setStatus('שגיאה: ' + e.message));
 </script>
 </body>
