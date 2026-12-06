@@ -30,9 +30,10 @@ SUPABASE_KEY  = os.environ.get("SUPABASE_KEY",  "")
 BUCKET        = "synagogue-images"
 JPEG_QUALITY  = 85
 MAX_WORKERS   = 5           # concurrent uploads (Supabase free tier limit)
-CSV_PATH      = "/home/rotem/synagogues_israel_tracking.csv"
-IMAGES_ROOT   = Path("/home/rotem")
-OUTPUT_CSV    = "/home/rotem/.t3/scratch/2026-12-03-98bfa802/docs/data.json"
+PROJECT_ROOT  = Path(__file__).resolve().parent.parent
+CSV_PATH      = PROJECT_ROOT / "data" / "synagogues_israel_tracking.csv"
+IMAGES_ROOT   = PROJECT_ROOT          # image_path in the CSV is relative to the project root
+OUTPUT_CSV    = PROJECT_ROOT / "docs" / "data.json"
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger(__name__)
@@ -95,14 +96,21 @@ async def main():
     async with aiohttp.ClientSession() as session:
         for folder in range(10):
             url = f"{SUPABASE_URL}/storage/v1/object/list/{BUCKET}"
-            async with session.post(url, headers=headers,
-                                    json={"prefix": f"folder_{folder}/", "limit": 500}) as resp:
-                items = await resp.json()
-                if isinstance(items, list):
-                    for item in items:
-                        name = item.get("name", "")
-                        if name:
-                            already_uploaded.add(f"folder_{folder}/{name}")
+            offset = 0
+            while True:   # paginate: a folder can hold more than one page
+                async with session.post(url, headers=headers,
+                                        json={"prefix": f"folder_{folder}/", "limit": 500,
+                                              "offset": offset}) as resp:
+                    items = await resp.json()
+                if not isinstance(items, list) or not items:
+                    break
+                for item in items:
+                    name = item.get("name", "")
+                    if name:
+                        already_uploaded.add(f"folder_{folder}/{name}")
+                if len(items) < 500:
+                    break
+                offset += 500
     print(f"Already uploaded: {len(already_uploaded)} files — skipping those")
 
     # ── Build upload tasks (skip already done) ────────────────────────────────
@@ -155,6 +163,7 @@ async def main():
         # mark if newly uploaded OR was already there
         if (storage_key in already_uploaded) or (osm_id in results and results[osm_id]["ok"]):
             item["supabase_url"] = public_url(storage_key)
+            item["status"] = "completed"
             updated += 1
 
     with open(OUTPUT_CSV, "w", encoding="utf-8") as f:

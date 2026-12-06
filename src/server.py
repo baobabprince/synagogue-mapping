@@ -33,7 +33,7 @@ from urllib.parse import unquote
 # Project root is one level up from src/
 PROJECT_ROOT = Path(__file__).parent.parent
 DOCS_DIR     = PROJECT_ROOT / "docs"
-IMAGES_ROOT  = Path("/home/rotem")   # image_path in CSV is relative to here
+IMAGES_ROOT  = PROJECT_ROOT   # image_path in CSV is relative to the project root
 
 
 class Handler(BaseHTTPRequestHandler):

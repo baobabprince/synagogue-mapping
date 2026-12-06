@@ -45,3 +45,4 @@ temp/
 # Keep directory structure
 !data/.gitkeep
 !images/.gitkeep
+.venv/
