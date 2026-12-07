@@ -46,6 +46,21 @@ def deg2tile(lat: float, lon: float, zoom: int) -> tuple[int, int]:
     return x, y
 
 
+def osm_edit_url(osm_id: str, lat: float, lon: float, osm_type: str | None = None, zoom: int = 19) -> str:
+    """Return an OpenStreetMap URL that opens the synagogue directly in the editor."""
+    coords = f"#map={zoom}/{lat}/{lon}"
+    if osm_type in ("node", "way", "relation") and osm_id:
+        return f"https://www.openstreetmap.org/edit?{osm_type}={osm_id}{coords}"
+    return f"https://www.openstreetmap.org/edit{coords}"
+
+
+def osm_view_url(osm_id: str, lat: float, lon: float, osm_type: str | None = None, zoom: int = 19) -> str:
+    """Return an OpenStreetMap URL showing the synagogue object or location."""
+    if osm_type in ("node", "way", "relation") and osm_id:
+        return f"https://www.openstreetmap.org/{osm_type}/{osm_id}"
+    return f"https://www.openstreetmap.org/?mlat={lat}&mlon={lon}#map={zoom}/{lat}/{lon}"
+
+
 # ── Filename helpers ──────────────────────────────────────────────────────────
 def sanitize_filename(name: str) -> str:
     """Strip characters illegal in filenames; truncate to 50 chars."""
@@ -82,7 +97,7 @@ def initialize_dataframe() -> pd.DataFrame:
         df = pd.read_csv(OUTPUT_CSV, dtype={"osm_id": str})
 
         # Backfill any columns added in later versions
-        for col in ("last_captured_date", "error_message", "image_path", "status",
+        for col in ("osm_type", "last_captured_date", "error_message", "image_path", "status",
                     "name", "city", "address"):
             if col in df.columns:
                 df[col] = df[col].astype(object)
@@ -145,6 +160,7 @@ def initialize_dataframe() -> pd.DataFrame:
 
         rows.append({
             "osm_id":              str(elem["id"]),
+            "osm_type":            elem["type"],
             "name":                name,
             "lat":                 lat,
             "lon":                 lon,

@@ -274,11 +274,48 @@
     z-index: 5;
   }
 
+  /* OSM edit action bar */
+  .detail-osm-bar {
+    display: flex; gap: 6px;
+    padding: 7px 12px 0;
+    border-top: 1px solid var(--border);
+    flex-shrink: 0;
+  }
+  .btn-osm-edit {
+    flex: 1;
+    display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+    background: #2d8a64;
+    border: 1px solid var(--success);
+    color: #fff;
+    text-decoration: none;
+    border-radius: 7px;
+    padding: 6px 10px;
+    font-size: 0.78rem;
+    font-weight: 600;
+    transition: background .15s;
+    white-space: nowrap;
+  }
+  .btn-osm-edit:hover { background: #36a175; }
+  .btn-osm-view {
+    display: inline-flex; align-items: center; justify-content: center; gap: 4px;
+    background: var(--surface2);
+    border: 1px solid var(--border);
+    color: var(--text2);
+    text-decoration: none;
+    border-radius: 7px;
+    padding: 6px 9px;
+    font-size: 0.7rem;
+    font-family: ui-monospace, SFMono-Regular, monospace;
+    direction: ltr;
+    white-space: nowrap;
+    transition: background .15s, color .15s;
+  }
+  .btn-osm-view:hover { background: var(--border); color: var(--text); }
+
   /* Nav */
   .detail-nav {
     display: flex; gap: 6px;
-    padding: 7px 12px;
-    border-top: 1px solid var(--border);
+    padding: 6px 12px 8px;
     flex-shrink: 0;
   }
   .detail-nav button {
@@ -300,19 +337,24 @@
     position: absolute;
     top: 10px; right: 10px;
     z-index: 400;
-    display: flex; gap: 3px;
+    display: flex; gap: 3px; flex-wrap: wrap;
+    max-width: calc(100% - 60px);
     background: var(--surface);
     border: 1px solid var(--border);
     border-radius: 8px;
     padding: 3px;
+    box-shadow: 0 2px 10px rgba(0,0,0,.35);
   }
   .layer-btn {
     background: transparent; border: none;
     color: var(--text2);
+    font-family: inherit;
     padding: 4px 9px; border-radius: 6px;
     cursor: pointer; font-size: 0.72rem;
+    white-space: nowrap;
     transition: all .15s;
   }
+  .layer-btn:hover:not(.active) { background: var(--surface2); color: var(--text); }
   .layer-btn.active { background: var(--accent); color: white; }
 
   /* ── Tooltip ── */
@@ -365,9 +407,11 @@
 <div class="main">
   <!-- Map -->
   <div id="map">
-    <div class="map-layer-ctrl">
-      <button class="layer-btn active" data-layer="sat">🛰 לוויין</button>
-      <button class="layer-btn" data-layer="osm">🗺 מפה</button>
+    <div class="map-layer-ctrl" role="group" aria-label="בחירת מפת בסיס">
+      <button class="layer-btn active" data-layer="hybrid" aria-pressed="true" title="תצלום לוויין ESRI עם שמות ערים, גבולות, כבישים ורחובות">🛰 לוויין + שמות</button>
+      <button class="layer-btn" data-layer="sat" aria-pressed="false" title="תצלום לוויין ESRI נקי ללא תוויות">🛰 לוויין</button>
+      <button class="layer-btn" data-layer="osm" aria-pressed="false" title="מפת OpenStreetMap עם שמות ערים ורחובות בעברית (ללא תמונת לוויין)">🗺 מפת OSM</button>
+      <button class="layer-btn" data-layer="esri" aria-pressed="false" title="מפת רחובות ESRI (ללא תמונת לוויין)">🛣 מפת ESRI</button>
     </div>
   </div>
 
@@ -422,6 +466,15 @@
       </label>
     </div>
 
+    <div class="detail-osm-bar">
+      <a id="btn-osm-edit" class="btn-osm-edit" href="#" target="_blank" rel="noopener noreferrer" title="פתיחה לעריכה ישירה בעורך OpenStreetMap">
+        ✏️ עריכה ב-OSM
+      </a>
+      <a id="btn-osm-view" class="btn-osm-view" href="#" target="_blank" rel="noopener noreferrer" title="צפייה בפרטי האובייקט ב-OpenStreetMap">
+        <span id="detail-osm-id">OSM</span> ↗
+      </a>
+    </div>
+
     <div class="detail-nav">
       <button id="btn-prev">← הקודם</button>
       <button id="btn-download" style="flex:1;background:var(--accent);border:1px solid var(--accent);color:#fff;border-radius:7px;padding:5px;cursor:pointer;font-size:.78rem;">⬇ הורד</button>
@@ -472,13 +525,69 @@ const map = L.map('map', { center: [31.5, 35.0], zoom: 8, zoomControl: true });
 
 const satTile = L.tileLayer(
   'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
-  { attribution: 'ESRI', maxZoom: 19 }
-).addTo(map);
+  { attribution: '© Esri — World Imagery', maxZoom: 19, zIndex: 1 }
+);
+
+const roadsTile = L.tileLayer(
+  'https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Transportation/MapServer/tile/{z}/{y}/{x}',
+  { attribution: 'Esri, HERE, Garmin, © OpenStreetMap', maxZoom: 19, zIndex: 2 }
+);
+
+const labelsTile = L.tileLayer(
+  'https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}',
+  { attribution: 'Esri, HERE, Garmin, © OpenStreetMap', maxZoom: 19, zIndex: 3 }
+);
 
 const osmTile = L.tileLayer(
   'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',
-  { attribution: '© OpenStreetMap', maxZoom: 19 }
+  { attribution: '© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a>', maxZoom: 19, zIndex: 1 }
 );
+
+const esriStreetTile = L.tileLayer(
+  'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}',
+  { attribution: '© Esri, HERE, Garmin, © OpenStreetMap', maxZoom: 19, zIndex: 1 }
+);
+
+const BASE_LAYERS = {
+  hybrid: [satTile, roadsTile, labelsTile],
+  sat:    [satTile],
+  osm:    [osmTile],
+  esri:   [esriStreetTile],
+};
+const ALL_BASE_TILES = [satTile, roadsTile, labelsTile, osmTile, esriStreetTile];
+
+function setBaseLayer(mode) {
+  const desired = new Set(BASE_LAYERS[mode] || BASE_LAYERS.hybrid);
+  ALL_BASE_TILES.forEach(layer => {
+    if (!desired.has(layer) && map.hasLayer(layer)) map.removeLayer(layer);
+  });
+  desired.forEach(layer => {
+    if (!map.hasLayer(layer)) map.addLayer(layer);
+  });
+}
+
+setBaseLayer('hybrid');
+
+const layerCtrl = document.querySelector('.map-layer-ctrl');
+L.DomEvent.disableClickPropagation(layerCtrl);
+L.DomEvent.disableScrollPropagation(layerCtrl);
+
+function osmEditUrl(s) {
+  const type = ['node', 'way', 'relation'].includes(s.osm_type) ? s.osm_type : null;
+  const coords = `#map=19/${s.lat}/${s.lon}`;
+  if (type && s.osm_id) {
+    return `https://www.openstreetmap.org/edit?${type}=${encodeURIComponent(s.osm_id)}${coords}`;
+  }
+  return `https://www.openstreetmap.org/edit${coords}`;
+}
+
+function osmViewUrl(s) {
+  const type = ['node', 'way', 'relation'].includes(s.osm_type) ? s.osm_type : null;
+  if (type && s.osm_id) {
+    return `https://www.openstreetmap.org/${type}/${encodeURIComponent(s.osm_id)}`;
+  }
+  return `https://www.openstreetmap.org/?mlat=${s.lat}&mlon=${s.lon}#map=19/${s.lat}/${s.lon}`;
+}
 
 L.circleMarker(DOME, { radius: 9, color: '#f5a623', fillColor: '#f5a623', fillOpacity: .9, weight: 2 })
   .addTo(map).bindTooltip('כיפת הסלע');
@@ -621,6 +730,12 @@ function select(idx) {
   document.getElementById('detail-dist').textContent  = s.distance_to_dome_km + ' ק"מ';
   document.getElementById('detail-city').textContent  = s.city    || '—';
   document.getElementById('detail-addr').textContent  = s.address || '—';
+
+  // OSM edit & view links
+  const osmType = ['node', 'way', 'relation'].includes(s.osm_type) ? s.osm_type : null;
+  document.getElementById('btn-osm-edit').href = osmEditUrl(s);
+  document.getElementById('btn-osm-view').href = osmViewUrl(s);
+  document.getElementById('detail-osm-id').textContent = (osmType ? `${osmType}/` : '') + s.osm_id;
 
   // Nav
   document.getElementById('btn-prev').disabled = idx <= 0;
@@ -787,10 +902,19 @@ function redrawArrow() {
 
 document.querySelectorAll('.layer-btn').forEach(btn => {
   btn.addEventListener('click', () => {
-    document.querySelectorAll('.layer-btn').forEach(b => b.classList.remove('active'));
+    document.querySelectorAll('.layer-btn').forEach(b => {
+      b.classList.remove('active');
+      b.setAttribute('aria-pressed', 'false');
+    });
     btn.classList.add('active');
-    if (btn.dataset.layer === 'sat') { map.removeLayer(osmTile); map.addLayer(satTile); }
-    else                             { map.removeLayer(satTile); map.addLayer(osmTile); }
+    btn.setAttribute('aria-pressed', 'true');
+    setBaseLayer(btn.dataset.layer);
+  });
+});
+
+['btn-osm-edit', 'btn-osm-view'].forEach(id => {
+  document.getElementById(id).addEventListener('click', e => {
+    if (selectedIdx === null) e.preventDefault();
   });
 });
 
@@ -826,6 +950,8 @@ document.getElementById('arrow-width').addEventListener('input',   e => { arrowW
 document.getElementById('detail-close').addEventListener('click', () => {
   document.getElementById('detail').classList.remove('visible');
   selectedIdx = null;
+  document.getElementById('btn-osm-edit').href = '#';
+  document.getElementById('btn-osm-view').href = '#';
   document.querySelectorAll('.list-item').forEach(el => el.classList.remove('selected'));
 });
 
