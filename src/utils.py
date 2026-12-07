@@ -20,6 +20,12 @@ OUTPUT_CSV    = "data/synagogues_israel_tracking.csv"
 IMAGES_DIR    = "images/synagogue_images"
 BOUNDING_BOX  = "29.45,34.2,33.35,35.9"
 
+# Geometry of the downloaded images.  The downloader stitches a TILE_GRID×TILE_GRID
+# grid of tiles at TILE_ZOOM — the viewers MUST know these numbers to be able to
+# re-centre the image on the synagogue (see target_pixel_fraction below).
+TILE_ZOOM = 17
+TILE_GRID = 3
+
 
 # ── Geo helpers ───────────────────────────────────────────────────────────────
 def calculate_bearing(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
@@ -37,13 +43,42 @@ def calculate_distance(lat1: float, lon1: float, lat2: float, lon2: float) -> fl
     return round(geodesic((lat1, lon1), (lat2, lon2)).kilometers, 2)
 
 
-def deg2tile(lat: float, lon: float, zoom: int) -> tuple[int, int]:
-    """Convert geographic coordinates to tile (x, y) at the given zoom level."""
+def deg2tile_f(lat: float, lon: float, zoom: int) -> tuple[float, float]:
+    """Convert geographic coordinates to *fractional* tile (x, y) at the given zoom."""
     lat_r = math.radians(lat)
     n = 2 ** zoom
-    x = int((lon + 180) / 360 * n)
-    y = int((1 - math.log(math.tan(lat_r) + 1 / math.cos(lat_r)) / math.pi) / 2 * n)
+    x = (lon + 180) / 360 * n
+    y = (1 - math.log(math.tan(lat_r) + 1 / math.cos(lat_r)) / math.pi) / 2 * n
     return x, y
+
+
+def deg2tile(lat: float, lon: float, zoom: int) -> tuple[int, int]:
+    """Convert geographic coordinates to tile (x, y) at the given zoom level."""
+    x, y = deg2tile_f(lat, lon, zoom)
+    return int(x), int(y)
+
+
+def target_pixel_fraction(
+    lat: float,
+    lon: float,
+    zoom: int = TILE_ZOOM,
+    grid: int = TILE_GRID,
+) -> tuple[float, float]:
+    """
+    Position of (lat, lon) inside a stitched grid×grid tile image, as a
+    fraction of the image width/height in the range [0, 1].
+
+    The downloader centres the grid on the *tile* that contains the point, not
+    on the point itself, so the building can be up to half a tile (~128 px at
+    zoom 17) away from the middle of the image.  Viewers use this fraction to
+    place the arrow on the building (or to re-centre the image on it).
+    """
+    xf, yf = deg2tile_f(lat, lon, zoom)
+    half = (grid - 1) / 2
+    return (
+        (xf - (math.floor(xf) - half)) / grid,
+        (yf - (math.floor(yf) - half)) / grid,
+    )
 
 
 def osm_edit_url(osm_id: str, lat: float, lon: float, osm_type: str | None = None, zoom: int = 19) -> str:

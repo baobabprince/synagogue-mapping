@@ -32,7 +32,14 @@ from PIL import Image, ImageDraw
 
 import sys
 sys.path.insert(0, os.path.dirname(__file__))
-from utils import TARGET_COORDS, OUTPUT_CSV, IMAGES_DIR, osm_edit_url, osm_view_url
+from utils import (
+    TARGET_COORDS,
+    OUTPUT_CSV,
+    IMAGES_DIR,
+    osm_edit_url,
+    osm_view_url,
+    target_pixel_fraction,
+)
 
 # ── Page config ───────────────────────────────────────────────────────────────
 st.set_page_config(
@@ -56,6 +63,36 @@ def load_data() -> pd.DataFrame:
     return df
 
 
+# ── Re-centring on the synagogue ──────────────────────────────────────────────
+def recenter_on_point(img: Image.Image, lat: float, lon: float) -> Image.Image:
+    """
+    Shift (and slightly zoom) the tile grid so the synagogue sits at the centre.
+
+    The downloader stitches a 3×3 tile grid around the *tile* containing the
+    synagogue, so the building can be up to half a tile (~128 px) off-centre.
+    Since the image geometry only depends on the coordinates, we can undo that
+    here without re-downloading anything.
+    """
+    w, h = img.size
+    fx, fy = target_pixel_fraction(lat, lon)
+    px, py = fx * w, fy * h
+
+    # Smallest zoom that keeps the frame fully covered while the point is centred
+    kx = (w / 2) / max(1.0, min(px, w - px))
+    ky = (h / 2) / max(1.0, min(py, h - py))
+    k  = max(1.0, kx, ky)
+
+    if k > 1.0:
+        img = img.resize((max(1, round(img.width * k)), max(1, round(img.height * k))),
+                         Image.LANCZOS)
+        px, py = fx * img.width, fy * img.height
+
+    iw, ih = img.size
+    left = min(max(0, round(px - w / 2)), max(0, iw - w))
+    top  = min(max(0, round(py - h / 2)), max(0, ih - h))
+    return img.crop((left, top, left + w, top + h))
+
+
 # ── Arrow drawing (client-side) ───────────────────────────────────────────────
 def draw_arrow(
     img: Image.Image,
@@ -63,28 +100,40 @@ def draw_arrow(
     color: str,
     thickness: int,
     length_pct: float = 0.30,
+    anchor: tuple[float, float] | None = None,
 ) -> Image.Image:
     """
     Draw a direction arrow pointing toward the Dome of the Rock.
 
-    The arrow is drawn client-side from the azimuth stored in the CSV.
+    The arrow starts at `anchor` — the synagogue's own pixel — and is shortened
+    if needed so the whole arrow stays inside the frame. When `anchor` is None
+    the arrow starts from the centre (the image was re-centred beforehand).
     Nothing is baked into the saved PNG files.
     """
     img = img.copy()
     draw = ImageDraw.Draw(img)
     w, h = img.size
-    cx, cy = w // 2, h // 2
+    cx, cy = anchor if anchor else (w / 2, h / 2)
     angle = math.radians(azimuth)
-    arrow_len = min(w, h) * length_pct
+    ux, uy = math.sin(angle), -math.cos(angle)
 
-    # Shaft — start slightly away from centre so it doesn't cover the building
-    offset = 14
-    sx = cx + offset * math.sin(angle)
-    sy = cy - offset * math.cos(angle)
-    ex = cx + arrow_len * math.sin(angle)
-    ey = cy - arrow_len * math.cos(angle)
+    # Longest arrow that still fits, so a synagogue near an edge keeps its arrow
+    room = min((w - cx) / ux if ux > 1e-6 else math.inf,
+               -cx / ux       if ux < -1e-6 else math.inf,
+               (h - cy) / uy if uy > 1e-6 else math.inf,
+               -cy / uy       if uy < -1e-6 else math.inf)
+    arrow_len = max(12.0, min(min(w, h) * length_pct, room - 4))
+
+    # Shaft — start slightly away from the building so the building stays visible
+    offset = min(14, arrow_len * 0.25)
+    sx = cx + offset * ux
+    sy = cy + offset * uy
+    ex = cx + arrow_len * ux
+    ey = cy + arrow_len * uy
 
     draw.line([(sx, sy), (ex, ey)], fill=color, width=thickness)
+    draw.ellipse([cx - thickness, cy - thickness, cx + thickness, cy + thickness],
+                 fill=color)
 
     # Arrowhead (two lines forming a V)
     head_len   = thickness * 4
@@ -236,6 +285,9 @@ def main():
         st.header("Image Options")
 
         show_arrow  = st.checkbox("Show direction arrow", value=True)
+        center_view = st.checkbox("Centre the synagogue in the frame", value=False,
+                                  help="Off: tiles stay untouched and the arrow starts "
+                                       "at the building's real pixel (no resampling).")
         arrow_color = st.color_picker("Arrow color", "#FFD700")
         arrow_thick = st.slider("Arrow thickness", 1, 12, 5)
 
@@ -370,6 +422,16 @@ def main():
                     else:
                         display_img = sat_img.copy()
 
+                    # The raw tiles are centred on a tile boundary, not on the
+                    # synagogue itself, so either re-centre the image or point the
+                    # arrow at the building's real pixel.
+                    if center_view:
+                        display_img = recenter_on_point(display_img, row["lat"], row["lon"])
+                        anchor = None
+                    else:
+                        fx, fy = target_pixel_fraction(row["lat"], row["lon"])
+                        anchor = (fx * display_img.width, fy * display_img.height)
+
                     # Arrow — drawn here, not stored in the file
                     if show_arrow:
                         display_img = draw_arrow(
@@ -377,6 +439,7 @@ def main():
                             row["azimuth_to_dome"],
                             arrow_color,
                             arrow_thick,
+                            anchor=anchor,
                         )
 
                     st.image(display_img, use_container_width=True)

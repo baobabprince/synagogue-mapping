@@ -34,11 +34,13 @@ from utils import (
     deg2tile,
     OUTPUT_CSV,
     IMAGES_DIR,
+    TILE_ZOOM,
+    TILE_GRID,
 )
 
 # ── Config ────────────────────────────────────────────────────────────────────
-ZOOM            = 17          # tile zoom level
-GRID            = 3           # NxN grid of tiles to stitch (must be odd)
+ZOOM            = TILE_ZOOM   # tile zoom level (shared with the viewers)
+GRID            = TILE_GRID   # NxN grid of tiles to stitch (must be odd)
 
 # Tile sources
 SAT_URL   = "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}"
