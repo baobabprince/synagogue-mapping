@@ -454,6 +454,15 @@
         </span>
         חץ כיוון
       </label>
+      <label>
+        <span class="toggle">
+          <input type="checkbox" id="center-toggle"
+                 title="כבוי: החץ יוצא מהפיקסל האמיתי של בית הכנסת, התמונה לא נגעת. דלוק: התמונה מוזזת כך שבית הכנסת במרכז.">
+          <div class="toggle-track"></div>
+          <div class="toggle-thumb"></div>
+        </span>
+        מירכוז
+      </label>
       <label>צבע <input type="color" id="arrow-color" value="#FFD700"></label>
       <label>עובי <input type="range" id="arrow-width" min="1" max="10" value="4"></label>
       <label id="layer-toggle-label">
@@ -773,9 +782,7 @@ function imageSource(s) {
 // The downloader stitches a GRID×GRID grid centred on the *tile* that contains
 // the synagogue — not on the synagogue itself — so the building sits up to half
 // a tile (~128 px at zoom 17) away from the middle of the image. Projecting the
-// coordinate again tells us the exact pixel, and we shift/zoom the image until
-// that pixel is the centre of the panel. The arrow is then drawn at the centre
-// and always points away from the building itself.
+// coordinate again gives the exact pixel, which is where the arrow must start.
 function targetFraction(s, grid = TILE_GRID) {
   // data.json may carry the pre-computed fraction (written by upload_to_supabase.py)
   if (typeof s.px === 'number' && typeof s.py === 'number') return { fx: s.px, fy: s.py };
@@ -791,28 +798,87 @@ function targetFraction(s, grid = TILE_GRID) {
   };
 }
 
-function drawImageCentered(s, img) {
-  const ctx = imgCanvas.getContext('2d');
-  const W = imgCanvas.width, H = imgCanvas.height;
-  // The grid size follows from the image width (odd number of 256 px tiles),
-  // so a change of TILE_GRID in the downloader is picked up automatically.
+// The grid size follows from the image width (an odd number of 256 px tiles),
+// so a change of TILE_GRID in the downloader is picked up automatically.
+function gridFor(img) {
   const tiles = img.width / 256;
-  const grid  = Math.abs(tiles - Math.round(tiles)) < 0.01 && Math.round(tiles) % 2 === 1
-              ? Math.round(tiles) : TILE_GRID;
-  const { fx, fy } = targetFraction(s, grid);
-  const px = fx * img.width, py = fy * img.height;   // synagogue pixel in the tile
+  return (Math.abs(tiles - Math.round(tiles)) < 0.01 && Math.round(tiles) % 2 === 1)
+       ? Math.round(tiles) : TILE_GRID;
+}
 
-  // Smallest zoom that keeps the panel fully covered while the synagogue is centred
-  const kx = (W / 2) / Math.max(1, Math.min(px, img.width  - px));
-  const ky = (H / 2) / Math.max(1, Math.min(py, img.height - py));
-  const k  = Math.max(1, kx, ky);
-  const dx = W / 2 - px * k;
-  const dy = H / 2 - py * k;
+const ARROW_MARGIN = 12;   // px kept between the arrow tip and the panel edge
+let centerMode = false;    // false → arrow drawn on the real pixel, tile untouched
+let anchor = null;         // on-screen position of the synagogue for the arrow
 
-  ctx.clearRect(0, 0, W, H);
+// How far you can travel from (x, y) along (ux, uy) before leaving the panel.
+function spaceToEdge(x, y, ux, uy, W, H) {
+  let t = Infinity;
+  if (ux >  1e-6) t = Math.min(t, (W - x) / ux);
+  if (ux < -1e-6) t = Math.min(t, -x / ux);
+  if (uy >  1e-6) t = Math.min(t, (H - y) / uy);
+  if (uy < -1e-6) t = Math.min(t, -y / uy);
+  return Math.max(0, t);
+}
+
+// Slide one axis just enough to keep `room` px of panel free in the arrow
+// direction — but never far enough to uncover the panel.
+function slideToFit(d, anchorInImage, u, size, scaledSize, room) {
+  const lo = size - scaledSize, hi = 0;                   // offsets that still cover
+  const before = u < -1e-6 ? room : ARROW_MARGIN;          // space behind the point
+  const after  = u >  1e-6 ? room : ARROW_MARGIN;          // space ahead of it
+  const wantLo = before - anchorInImage;                   // d ≥ wantLo
+  const wantHi = size - after - anchorInImage;             // d ≤ wantHi
+  const d2 = wantLo <= wantHi
+           ? Math.min(wantHi, Math.max(wantLo, d))
+           : d;                                            // panel too small — leave it
+  return Math.min(hi, Math.max(lo, d2));
+}
+
+// Where to draw the tile and where the synagogue ends up on screen.
+//  • anchor mode (default): tiles are drawn untouched ("cover" fit) — no
+//    resampling, identical zoom for every image — and the arrow simply starts at
+//    the synagogue's real pixel. The tile is slid, never stretched, if the arrow
+//    would otherwise run out of the panel.
+//  • center mode: the tile is slid/zoomed so the synagogue is exactly in the
+//    middle, which costs a little resampling on large panels.
+function placement(s, img) {
+  const W = imgCanvas.width, H = imgCanvas.height;
+  const { fx, fy } = targetFraction(s, gridFor(img));
+  const px = fx * img.width, py = fy * img.height;         // synagogue pixel in the tile
+  const angle = (s.azimuth_to_dome || 0) * Math.PI / 180;
+  const ux = Math.sin(angle), uy = -Math.cos(angle);       // arrow direction on screen
+  const base = Math.min(W, H) * 0.30;
+
+  let k, dx, dy;
+  if (centerMode) {
+    // Smallest zoom that keeps the panel covered with the synagogue in the middle
+    const kx = (W / 2) / Math.max(1, Math.min(px, img.width  - px));
+    const ky = (H / 2) / Math.max(1, Math.min(py, img.height - py));
+    k  = Math.max(1, kx, ky);
+    dx = W / 2 - px * k;
+    dy = H / 2 - py * k;
+  } else {
+    k  = Math.max(W / img.width, H / img.height);          // plain cover fit
+    dx = (W - img.width  * k) / 2;
+    dy = (H - img.height * k) / 2;
+    const room = Math.min(base + ARROW_MARGIN, 0.45 * Math.min(W, H));
+    dx = slideToFit(dx, px * k, ux, W, img.width  * k, room);
+    dy = slideToFit(dy, py * k, uy, H, img.height * k, room);
+  }
+  return { k, dx, dy, ax: dx + px * k, ay: dy + py * k };
+}
+
+function renderImage(s, img) {
+  sizeCanvas(imgCanvas);
+  sizeCanvas(arrCanvas);
+  const p   = placement(s, img);
+  const ctx = imgCanvas.getContext('2d');
+  ctx.clearRect(0, 0, imgCanvas.width, imgCanvas.height);
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = 'high';
-  ctx.drawImage(img, dx, dy, img.width * k, img.height * k);
+  ctx.drawImage(img, p.dx, p.dy, img.width * p.k, img.height * p.k);
+  anchor = { x: p.ax, y: p.ay };
+  return p;
 }
 
 function loadImage(s) {
@@ -837,7 +903,7 @@ function loadCanvasImage(s, url) {
 
   const cached = imageCache.get(s.osm_id);
   if (cached) {
-    drawImageCentered(s, cached);
+    renderImage(s, cached);
     loading.classList.add('hidden');
     if (arrowOn) drawArrow(s.azimuth_to_dome);
     return;
@@ -849,8 +915,7 @@ function loadCanvasImage(s, url) {
   img.onload = () => {
     if (req !== imageReq) return;          // user already moved on
     imageCache.set(s.osm_id, img);
-    sizeCanvas(imgCanvas);
-    drawImageCentered(s, img);
+    renderImage(s, img);
     loading.classList.add('hidden');
     if (arrowOn) drawArrow(s.azimuth_to_dome);
   };
@@ -870,6 +935,7 @@ let frameLoadTimer = null;
 
 function loadGovmapIframe(s) {
   const loading = document.getElementById('govmap-loading');
+  anchor = null;   // govmap draws its own map — we cannot know where the building lands
   clearTimeout(frameLoadTimer);
   frame.onload = () => {
     loading.classList.add('hidden');
@@ -903,15 +969,22 @@ function drawArrow(azimuth) {
   if (!arrowOn) return;
 
   const W = arrCanvas.width, H = arrCanvas.height;
-  const cx = W / 2, cy = H / 2;
-  const angle  = azimuth * Math.PI / 180;
-  const len    = Math.min(W, H) * 0.30;
-  const offset = 20;
+  // Origin of the arrow = the synagogue's real pixel (or the panel centre when
+  // the govmap iframe is showing, where we cannot know where the building is).
+  const cx = anchor ? anchor.x : W / 2;
+  const cy = anchor ? anchor.y : H / 2;
+  const angle = (azimuth || 0) * Math.PI / 180;
+  const ux = Math.sin(angle), uy = -Math.cos(angle);
 
-  const sx = cx + offset * Math.sin(angle);
-  const sy = cy - offset * Math.cos(angle);
-  const ex = cx + len    * Math.sin(angle);
-  const ey = cy - len    * Math.cos(angle);
+  // Keep the whole arrow inside the panel, even when the building sits near an edge
+  const room   = spaceToEdge(cx, cy, ux, uy, W, H) - 4;
+  const len    = Math.max(12, Math.min(Math.min(W, H) * 0.30, room));
+  const offset = Math.min(20, len * 0.25);
+
+  const sx = cx + offset * ux;
+  const sy = cy + offset * uy;
+  const ex = cx + len    * ux;
+  const ey = cy + len    * uy;
 
   ctx.save();
   ctx.strokeStyle   = arrowColor;
@@ -926,7 +999,7 @@ function drawArrow(azimuth) {
   ctx.beginPath(); ctx.moveTo(sx, sy); ctx.lineTo(ex, ey); ctx.stroke();
 
   // Dot on the synagogue itself — the arrow starts a little outside it so the
-  // building stays visible, and this marks the exact centre of the tile.
+  // building stays visible.
   ctx.beginPath();
   ctx.arc(cx, cy, Math.max(2.5, arrowWidth * 0.9), 0, Math.PI * 2);
   ctx.fill();
@@ -948,7 +1021,7 @@ function redrawArrow() {
   if (src.type === 'canvas') {
     // Re-draw from the cached bitmap so the image is re-centred for the new size
     const img = imageCache.get(s.osm_id);
-    if (img) { sizeCanvas(imgCanvas); drawImageCentered(s, img); }
+    if (img) renderImage(s, img);
   }
   sizeCanvas(arrCanvas);
   drawArrow(s.azimuth_to_dome);
@@ -1000,6 +1073,7 @@ document.querySelectorAll('.chip').forEach(c => {
 });
 
 document.getElementById('arrow-toggle').addEventListener('change', e => { arrowOn = e.target.checked; redrawArrow(); });
+document.getElementById('center-toggle').addEventListener('change', e => { centerMode = e.target.checked; redrawArrow(); });
 document.getElementById('arrow-color').addEventListener('input',   e => { arrowColor = e.target.value;  redrawArrow(); });
 document.getElementById('arrow-width').addEventListener('input',   e => { arrowWidth = +e.target.value; redrawArrow(); });
 
