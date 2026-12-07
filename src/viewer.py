@@ -22,6 +22,7 @@ Run:
 import os
 import math
 import io
+import html
 
 import pandas as pd
 import streamlit as st
@@ -31,7 +32,7 @@ from PIL import Image, ImageDraw
 
 import sys
 sys.path.insert(0, os.path.dirname(__file__))
-from utils import TARGET_COORDS, OUTPUT_CSV, IMAGES_DIR
+from utils import TARGET_COORDS, OUTPUT_CSV, IMAGES_DIR, osm_edit_url, osm_view_url
 
 # ── Page config ───────────────────────────────────────────────────────────────
 st.set_page_config(
@@ -49,7 +50,7 @@ def load_data() -> pd.DataFrame:
         st.error(f"CSV not found: {OUTPUT_CSV}. Run the downloader first.")
         st.stop()
     df = pd.read_csv(OUTPUT_CSV, dtype={"osm_id": str})
-    for col in ("name", "city", "address", "status", "image_path", "error_message"):
+    for col in ("osm_type", "name", "city", "address", "status", "image_path", "error_message"):
         if col in df.columns:
             df[col] = df[col].fillna("").astype(str)
     return df
@@ -114,15 +115,56 @@ def blend_images(sat: Image.Image, osm: Image.Image, opacity: float) -> Image.Im
 def build_map(df: pd.DataFrame, selected_id: str | None) -> folium.Map:
     fmap = folium.Map(location=[31.5, 35.0], zoom_start=8, tiles=None)
 
+    # Base maps (radio buttons in LayerControl)
     folium.TileLayer(
         tiles="https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
-        attr="ESRI World Imagery",
-        name="Satellite",
+        attr="© Esri — World Imagery",
+        name="Satellite (ESRI)",
+        max_zoom=19,
         overlay=False,
         control=True,
+        show=True,
     ).add_to(fmap)
 
-    folium.TileLayer("OpenStreetMap", name="Map", overlay=False, control=True).add_to(fmap)
+    folium.TileLayer(
+        "OpenStreetMap",
+        name="OpenStreetMap (no satellite)",
+        max_zoom=19,
+        overlay=False,
+        control=True,
+        show=False,
+    ).add_to(fmap)
+
+    folium.TileLayer(
+        tiles="https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}",
+        attr="© Esri, HERE, Garmin, © OpenStreetMap",
+        name="ESRI Streets (no satellite)",
+        max_zoom=19,
+        overlay=False,
+        control=True,
+        show=False,
+    ).add_to(fmap)
+
+    # Reference overlays (shown by default so satellite includes cities, roads & street names)
+    folium.TileLayer(
+        tiles="https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Transportation/MapServer/tile/{z}/{y}/{x}",
+        attr="Esri, HERE, Garmin, © OpenStreetMap",
+        name="Roads & Street Names (ESRI)",
+        max_zoom=19,
+        overlay=True,
+        control=True,
+        show=True,
+    ).add_to(fmap)
+
+    folium.TileLayer(
+        tiles="https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}",
+        attr="Esri, HERE, Garmin, © OpenStreetMap",
+        name="Cities & Boundaries (ESRI)",
+        max_zoom=19,
+        overlay=True,
+        control=True,
+        show=True,
+    ).add_to(fmap)
 
     # Dome of the Rock
     folium.Marker(
@@ -135,6 +177,14 @@ def build_map(df: pd.DataFrame, selected_id: str | None) -> folium.Map:
     for _, row in completed.iterrows():
         is_selected = row["osm_id"] == selected_id
         color = "orange" if is_selected else "blue"
+        safe_name = html.escape(row["name"] or "Unnamed synagogue")
+        safe_city = html.escape(row["city"])
+        edit_url = osm_edit_url(
+            row["osm_id"],
+            row["lat"],
+            row["lon"],
+            row.get("osm_type") or None,
+        )
         folium.CircleMarker(
             location=[row["lat"], row["lon"]],
             radius=5 if is_selected else 4,
@@ -143,8 +193,9 @@ def build_map(df: pd.DataFrame, selected_id: str | None) -> folium.Map:
             fill_color=color,
             fill_opacity=0.85,
             popup=folium.Popup(
-                f"<b>{row['name']}</b><br>{row['city']}<br>"
-                f"Az: {row['azimuth_to_dome']}° · {row['distance_to_dome_km']} km",
+                f"<b>{safe_name}</b><br>{safe_city}<br>"
+                f"Az: {row['azimuth_to_dome']}° · {row['distance_to_dome_km']} km<br>"
+                f'<a href="{html.escape(edit_url, quote=True)}" target="_blank" rel="noopener noreferrer">✏️ Edit in OSM</a>',
                 max_width=250,
             ),
             tooltip=row["name"],
@@ -281,7 +332,23 @@ def main():
 
                 if row["address"]:
                     st.caption(f"📍 {row['address']}")
-                st.caption(f"OSM ID: {row['osm_id']} · lat {row['lat']:.5f}, lon {row['lon']:.5f}")
+                osm_type = row.get("osm_type") or None
+                osm_ref = f"{osm_type}/{row['osm_id']}" if osm_type in ("node", "way", "relation") else row["osm_id"]
+                st.caption(f"OSM: {osm_ref} · lat {row['lat']:.5f}, lon {row['lon']:.5f}")
+
+                osm_cols = st.columns([2, 1])
+                with osm_cols[0]:
+                    st.link_button(
+                        "✏️ Edit in OSM",
+                        osm_edit_url(row["osm_id"], row["lat"], row["lon"], osm_type),
+                        use_container_width=True,
+                    )
+                with osm_cols[1]:
+                    st.link_button(
+                        "↗ View OSM",
+                        osm_view_url(row["osm_id"], row["lat"], row["lon"], osm_type),
+                        use_container_width=True,
+                    )
 
                 # ── Load images ───────────────────────────────────────────────
                 sat_path = row["image_path"]
