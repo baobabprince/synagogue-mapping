@@ -7,6 +7,7 @@ An interactive tool for mapping and visualizing synagogues across Israel, with d
 - 📥 **Fast Downloader**: Async tile-based downloading (100-200 synagogues/min)
 - 🗺️ **Interactive Viewer**: Web-based interface with Streamlit
 - 🧭 **Direction Arrows**: Client-side rendering of direction indicators
+- 🎯 **Auto-centered tiles**: Every image is shifted so the synagogue sits exactly in the middle under the arrow
 - 📊 **Data Tracking**: CSV-based progress tracking
 - 🎨 **Layer Control**: Toggle between satellite and map views with opacity control
 
@@ -98,7 +99,14 @@ The project separates concerns into three layers:
 
 ### Why Client-Side Rendering?
 
-All visual annotations (arrows, labels) are rendered client-side in the viewer. This approach:
+All visual annotations (arrows, labels) are rendered client-side in the viewer.
+
+The downloader stitches a 3×3 grid of 256 px tiles around the *tile* that contains a
+synagogue, so the building can land up to half a tile (~128 px) away from the middle
+of the saved image. The viewers therefore project the coordinates again
+(`utils.target_pixel_fraction`) and shift/zoom the image until the synagogue is at the
+centre — the arrow is then drawn from that exact point, with no re-download needed.
+This approach:
 - Keeps downloaded images clean and reusable
 - Allows interactive customization (color, thickness, visibility)
 - Separates data from presentation

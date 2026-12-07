@@ -32,7 +32,14 @@ from PIL import Image, ImageDraw
 
 import sys
 sys.path.insert(0, os.path.dirname(__file__))
-from utils import TARGET_COORDS, OUTPUT_CSV, IMAGES_DIR, osm_edit_url, osm_view_url
+from utils import (
+    TARGET_COORDS,
+    OUTPUT_CSV,
+    IMAGES_DIR,
+    osm_edit_url,
+    osm_view_url,
+    target_pixel_fraction,
+)
 
 # ── Page config ───────────────────────────────────────────────────────────────
 st.set_page_config(
@@ -56,6 +63,36 @@ def load_data() -> pd.DataFrame:
     return df
 
 
+# ── Re-centring on the synagogue ──────────────────────────────────────────────
+def recenter_on_point(img: Image.Image, lat: float, lon: float) -> Image.Image:
+    """
+    Shift (and slightly zoom) the tile grid so the synagogue sits at the centre.
+
+    The downloader stitches a 3×3 tile grid around the *tile* containing the
+    synagogue, so the building can be up to half a tile (~128 px) off-centre.
+    Since the image geometry only depends on the coordinates, we can undo that
+    here without re-downloading anything.
+    """
+    w, h = img.size
+    fx, fy = target_pixel_fraction(lat, lon)
+    px, py = fx * w, fy * h
+
+    # Smallest zoom that keeps the frame fully covered while the point is centred
+    kx = (w / 2) / max(1.0, min(px, w - px))
+    ky = (h / 2) / max(1.0, min(py, h - py))
+    k  = max(1.0, kx, ky)
+
+    if k > 1.0:
+        img = img.resize((max(1, round(img.width * k)), max(1, round(img.height * k))),
+                         Image.LANCZOS)
+        px, py = fx * img.width, fy * img.height
+
+    iw, ih = img.size
+    left = min(max(0, round(px - w / 2)), max(0, iw - w))
+    top  = min(max(0, round(py - h / 2)), max(0, ih - h))
+    return img.crop((left, top, left + w, top + h))
+
+
 # ── Arrow drawing (client-side) ───────────────────────────────────────────────
 def draw_arrow(
     img: Image.Image,
@@ -73,7 +110,7 @@ def draw_arrow(
     img = img.copy()
     draw = ImageDraw.Draw(img)
     w, h = img.size
-    cx, cy = w // 2, h // 2
+    cx, cy = w // 2, h // 2   # recenter_on_point() guarantees the synagogue is here
     angle = math.radians(azimuth)
     arrow_len = min(w, h) * length_pct
 
@@ -369,6 +406,10 @@ def main():
                         display_img = Image.open(map_path).convert("RGB")
                     else:
                         display_img = sat_img.copy()
+
+                    # Centre the building before annotating — the raw tiles are
+                    # centred on a tile boundary, not on the synagogue itself.
+                    display_img = recenter_on_point(display_img, row["lat"], row["lon"])
 
                     # Arrow — drawn here, not stored in the file
                     if show_arrow:

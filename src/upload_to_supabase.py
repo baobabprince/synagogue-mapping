@@ -24,6 +24,8 @@ from PIL import Image
 from tqdm import tqdm
 from pathlib import Path
 
+from utils import target_pixel_fraction
+
 # ── Config ────────────────────────────────────────────────────────────────────
 SUPABASE_URL  = os.environ.get("SUPABASE_URL",  "https://qqkfgkddxbdvqcrhnycp.supabase.co")
 SUPABASE_KEY  = os.environ.get("SUPABASE_KEY",  "")
@@ -164,6 +166,11 @@ async def main():
         if (storage_key in already_uploaded) or (osm_id in results and results[osm_id]["ok"]):
             item["supabase_url"] = public_url(storage_key)
             item["status"] = "completed"
+            # Where the synagogue sits inside the stitched tile grid (0–1), so the
+            # viewer can drop the arrow exactly on the building.
+            px, py = target_pixel_fraction(item["lat"], item["lon"])
+            item["px"] = round(px, 6)
+            item["py"] = round(py, 6)
             updated += 1
 
     with open(OUTPUT_CSV, "w", encoding="utf-8") as f:

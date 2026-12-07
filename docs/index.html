@@ -505,6 +505,9 @@
 <script>
 // ── Constants ─────────────────────────────────────────────────────────────────
 const DOME     = [31.7781, 35.2354];
+// Geometry of the downloaded tiles — must match src/utils.py: TILE_ZOOM / TILE_GRID.
+const TILE_ZOOM = 17;
+const TILE_GRID = 3;
 // When running via src/server.py locally, images are served from /img/.
 // On GitHub Pages there are no local images — fall back to govmap iframe.
 const IS_LOCAL = location.hostname === 'localhost' || location.hostname === '127.0.0.1';
@@ -756,13 +759,60 @@ const frame     = document.getElementById('govmap-frame');
 const imgCanvas = document.getElementById('img-canvas');
 const arrCanvas = document.getElementById('arrow-canvas');
 
-// Cache: osm_id → ImageData (pixels without arrow)
-const tileCache = new Map();
+// Cache: osm_id → decoded <img> (raw, un-centred tile grid)
+const imageCache = new Map();
+let imageReq = 0;   // guards against a slow image overwriting a newer selection
 
 function imageSource(s) {
   if (IS_LOCAL && s.image_path) return { type: 'canvas', url: '/img/' + s.image_path };
   if (s.supabase_url)           return { type: 'canvas', url: s.supabase_url };
   return { type: 'iframe' };
+}
+
+// Where the synagogue sits inside the stitched tile grid, as a 0–1 fraction.
+// The downloader stitches a GRID×GRID grid centred on the *tile* that contains
+// the synagogue — not on the synagogue itself — so the building sits up to half
+// a tile (~128 px at zoom 17) away from the middle of the image. Projecting the
+// coordinate again tells us the exact pixel, and we shift/zoom the image until
+// that pixel is the centre of the panel. The arrow is then drawn at the centre
+// and always points away from the building itself.
+function targetFraction(s, grid = TILE_GRID) {
+  // data.json may carry the pre-computed fraction (written by upload_to_supabase.py)
+  if (typeof s.px === 'number' && typeof s.py === 'number') return { fx: s.px, fy: s.py };
+
+  const n    = Math.pow(2, TILE_ZOOM);
+  const latR = s.lat * Math.PI / 180;
+  const xf   = (s.lon + 180) / 360 * n;
+  const yf   = (1 - Math.log(Math.tan(latR) + 1 / Math.cos(latR)) / Math.PI) / 2 * n;
+  const half = (grid - 1) / 2;
+  return {
+    fx: (xf - (Math.floor(xf) - half)) / grid,
+    fy: (yf - (Math.floor(yf) - half)) / grid,
+  };
+}
+
+function drawImageCentered(s, img) {
+  const ctx = imgCanvas.getContext('2d');
+  const W = imgCanvas.width, H = imgCanvas.height;
+  // The grid size follows from the image width (odd number of 256 px tiles),
+  // so a change of TILE_GRID in the downloader is picked up automatically.
+  const tiles = img.width / 256;
+  const grid  = Math.abs(tiles - Math.round(tiles)) < 0.01 && Math.round(tiles) % 2 === 1
+              ? Math.round(tiles) : TILE_GRID;
+  const { fx, fy } = targetFraction(s, grid);
+  const px = fx * img.width, py = fy * img.height;   // synagogue pixel in the tile
+
+  // Smallest zoom that keeps the panel fully covered while the synagogue is centred
+  const kx = (W / 2) / Math.max(1, Math.min(px, img.width  - px));
+  const ky = (H / 2) / Math.max(1, Math.min(py, img.height - py));
+  const k  = Math.max(1, kx, ky);
+  const dx = W / 2 - px * k;
+  const dy = H / 2 - py * k;
+
+  ctx.clearRect(0, 0, W, H);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(img, dx, dy, img.width * k, img.height * k);
 }
 
 function loadImage(s) {
@@ -782,32 +832,30 @@ function loadImage(s) {
 // ── Canvas image (local disk or Supabase URL) ─────────────────────────────────
 function loadCanvasImage(s, url) {
   const loading = document.getElementById('govmap-loading');
-  const ctx     = imgCanvas.getContext('2d');
   sizeCanvas(imgCanvas);
   sizeCanvas(arrCanvas);
 
-  if (tileCache.has(s.osm_id)) {
-    ctx.putImageData(tileCache.get(s.osm_id), 0, 0);
+  const cached = imageCache.get(s.osm_id);
+  if (cached) {
+    drawImageCentered(s, cached);
     loading.classList.add('hidden');
     if (arrowOn) drawArrow(s.azimuth_to_dome);
     return;
   }
 
+  const req = ++imageReq;
   const img = new Image();
   img.crossOrigin = 'anonymous';
   img.onload = () => {
+    if (req !== imageReq) return;          // user already moved on
+    imageCache.set(s.osm_id, img);
     sizeCanvas(imgCanvas);
-    const scale = Math.max(imgCanvas.width / img.width, imgCanvas.height / img.height);
-    const dw = img.width * scale, dh = img.height * scale;
-    const dx = (imgCanvas.width - dw) / 2, dy = (imgCanvas.height - dh) / 2;
-    ctx.clearRect(0, 0, imgCanvas.width, imgCanvas.height);
-    ctx.drawImage(img, dx, dy, dw, dh);
-    try { tileCache.set(s.osm_id, ctx.getImageData(0, 0, imgCanvas.width, imgCanvas.height)); }
-    catch(e) { /* tainted — download won't work but display is fine */ }
+    drawImageCentered(s, img);
     loading.classList.add('hidden');
     if (arrowOn) drawArrow(s.azimuth_to_dome);
   };
   img.onerror = () => {
+    if (req !== imageReq) return;
     // Image URL failed — fall back to govmap iframe
     loading.classList.add('hidden');
     imgCanvas.style.display = 'none';
@@ -877,6 +925,12 @@ function drawArrow(azimuth) {
 
   ctx.beginPath(); ctx.moveTo(sx, sy); ctx.lineTo(ex, ey); ctx.stroke();
 
+  // Dot on the synagogue itself — the arrow starts a little outside it so the
+  // building stays visible, and this marks the exact centre of the tile.
+  ctx.beginPath();
+  ctx.arc(cx, cy, Math.max(2.5, arrowWidth * 0.9), 0, Math.PI * 2);
+  ctx.fill();
+
   const hl = arrowWidth * 4 + 6, ha = 0.5;
   ctx.beginPath();
   ctx.moveTo(ex, ey);
@@ -891,8 +945,10 @@ function redrawArrow() {
   if (selectedIdx === null) return;
   const s   = filtered[selectedIdx];
   const src = imageSource(s);
-  if (src.type === 'canvas' && tileCache.has(s.osm_id)) {
-    imgCanvas.getContext('2d').putImageData(tileCache.get(s.osm_id), 0, 0);
+  if (src.type === 'canvas') {
+    // Re-draw from the cached bitmap so the image is re-centred for the new size
+    const img = imageCache.get(s.osm_id);
+    if (img) { sizeCanvas(imgCanvas); drawImageCentered(s, img); }
   }
   sizeCanvas(arrCanvas);
   drawArrow(s.azimuth_to_dome);
