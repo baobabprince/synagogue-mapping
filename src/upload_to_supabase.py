@@ -6,6 +6,7 @@ Supabase Storage.  Skips files that are already uploaded.
 
 Usage:
     python src/upload_to_supabase.py
+    python src/upload_to_supabase.py --overwrite   # replace existing files in bucket
 
 Environment variables (or edit the constants below):
     SUPABASE_URL        https://xxxx.supabase.co
@@ -16,6 +17,7 @@ import os
 import io
 import sys
 import time
+import argparse
 import logging
 import asyncio
 import aiohttp
@@ -24,7 +26,7 @@ from PIL import Image
 from tqdm import tqdm
 from pathlib import Path
 
-from utils import target_pixel_fraction
+from utils import map_path_for, target_pixel_fraction
 
 # ── Config ────────────────────────────────────────────────────────────────────
 SUPABASE_URL  = os.environ.get("SUPABASE_URL",  "https://qqkfgkddxbdvqcrhnycp.supabase.co")
@@ -74,15 +76,15 @@ async def upload_one(
             except Exception as e:
                 log.warning(f"Attempt {attempt+1} error {osm_id}: {e}")
             await asyncio.sleep(2 ** attempt)   # backoff: 1s, 2s, 4s
-        log.error(f"Failed after 3 attempts: {osm_id}")
-        return {"osm_id": osm_id, "ok": False, "error": "max retries"}
+        log.error(f"Failed after 3 attempts: {osm_id} ({storage_key})")
+        return {"osm_id": osm_id, "ok": False, "key": storage_key, "error": "max retries"}
 
 # ── Public URL helper ─────────────────────────────────────────────────────────
 def public_url(storage_key: str) -> str:
     return f"{SUPABASE_URL}/storage/v1/object/public/{BUCKET}/{storage_key}"
 
 # ── Main ──────────────────────────────────────────────────────────────────────
-async def main():
+async def main(overwrite: bool = False):
     if not SUPABASE_KEY:
         print("ERROR: set SUPABASE_KEY environment variable", file=sys.stderr)
         sys.exit(1)
@@ -90,6 +92,13 @@ async def main():
     df = pd.read_csv(CSV_PATH, dtype={"osm_id": str})
     completed = df[df["status"] == "completed"].copy()
     print(f"Completed images in CSV: {len(completed)}")
+
+    source_by_id = {}
+    if "image_source" in completed.columns:
+        for _, row in completed.iterrows():
+            src_val = row.get("image_source", "")
+            if pd.notna(src_val) and str(src_val).strip():
+                source_by_id[str(row["osm_id"])] = str(src_val).strip().lower()
 
     # ── Fetch already-uploaded keys from bucket ───────────────────────────────
     print("Checking existing files in bucket...")
@@ -113,22 +122,40 @@ async def main():
                 if len(items) < 500:
                     break
                 offset += 500
-    print(f"Already uploaded: {len(already_uploaded)} files — skipping those")
+    if overwrite:
+        print(f"Already uploaded: {len(already_uploaded)} files (--overwrite enabled: will re-upload local files)")
+    else:
+        print(f"Already uploaded: {len(already_uploaded)} files — skipping those")
 
-    # ── Build upload tasks (skip already done) ────────────────────────────────
+    # ── Build upload tasks (skip already done unless --overwrite) ─────────────
     tasks = []
+    skipped_existing_govmap = 0
     for _, row in completed.iterrows():
         img_path = str(row.get("image_path", ""))
         if not img_path:
             continue
-        full = IMAGES_ROOT / img_path
-        if not full.exists():
-            continue
-        last_digit  = str(row["osm_id"])[-1] if str(row["osm_id"])[-1].isdigit() else "0"
-        storage_key = f"folder_{last_digit}/{row['osm_id']}.jpg"
-        if storage_key in already_uploaded:
-            continue   # already done
-        tasks.append((str(row["osm_id"]), full, storage_key))
+        osm_id     = str(row["osm_id"])
+        last_digit = osm_id[-1] if osm_id[-1].isdigit() else "0"
+
+        sat_full = IMAGES_ROOT / img_path
+        sat_key  = f"folder_{last_digit}/{osm_id}.jpg"
+        if sat_full.exists():
+            if overwrite or sat_key not in already_uploaded:
+                tasks.append((osm_id, sat_full, sat_key))
+            elif source_by_id.get(osm_id) == "govmap":
+                skipped_existing_govmap += 1
+
+        map_rel  = map_path_for(img_path)
+        map_full = IMAGES_ROOT / map_rel
+        map_key  = f"folder_{last_digit}/{osm_id}_map.jpg"
+        if map_full.exists() and (overwrite or map_key not in already_uploaded):
+            tasks.append((osm_id, map_full, map_key))
+
+    if skipped_existing_govmap:
+        print(
+            f"Note: {skipped_existing_govmap} GovMap satellite image(s) match existing keys in bucket; "
+            "pass --overwrite to replace older ESRI files."
+        )
 
     if not tasks:
         print("All images already uploaded!")
@@ -145,39 +172,74 @@ async def main():
         with tqdm(total=len(coros), unit="img", desc="Uploading") as pbar:
             for coro in asyncio.as_completed(coros):
                 r = await coro
-                results[r["osm_id"]] = r
+                results[r["key"]] = r
                 pbar.update(1)
 
     ok  = sum(1 for r in results.values() if r["ok"])
     err = sum(1 for r in results.values() if not r["ok"])
-    print(f"\nDone: {ok} uploaded, {err} failed, {len(already_uploaded)} skipped")
+    skipped = 0 if overwrite else len(already_uploaded)
+    print(f"\nDone: {ok} uploaded, {err} failed, {skipped} skipped")
 
-    # ── Update data.json with supabase_url for all completed ─────────────────
+    # ── Update data.json with supabase_url / supabase_map_url ────────────────
     import json
-    with open(OUTPUT_CSV) as f:
+    with open(OUTPUT_CSV, encoding="utf-8") as f:
         data = json.load(f)
 
-    updated = 0
+    updated_sat = 0
+    updated_map = 0
     for item in data:
-        osm_id = item["osm_id"]
-        last_digit  = osm_id[-1] if osm_id[-1].isdigit() else "0"
-        storage_key = f"folder_{last_digit}/{osm_id}.jpg"
+        osm_id     = str(item["osm_id"])
+        last_digit = osm_id[-1] if osm_id[-1].isdigit() else "0"
+        sat_key    = f"folder_{last_digit}/{osm_id}.jpg"
+        map_key    = f"folder_{last_digit}/{osm_id}_map.jpg"
+        sat_uploaded_now = sat_key in results and results[sat_key]["ok"]
+        map_uploaded_now = map_key in results and results[map_key]["ok"]
+        is_govmap = source_by_id.get(osm_id) == "govmap"
         # mark if newly uploaded OR was already there
-        if (storage_key in already_uploaded) or (osm_id in results and results[osm_id]["ok"]):
-            item["supabase_url"] = public_url(storage_key)
+        if (sat_key in already_uploaded) or sat_uploaded_now:
+            item["supabase_url"] = public_url(sat_key)
             item["status"] = "completed"
-            # Where the synagogue sits inside the stitched tile grid (0–1), so the
-            # viewer can drop the arrow exactly on the building.
-            px, py = target_pixel_fraction(item["lat"], item["lon"])
-            item["px"] = round(px, 6)
-            item["py"] = round(py, 6)
-            updated += 1
+            if sat_uploaded_now and is_govmap:
+                # Newly uploaded GovMap Playwright capture — centred on ITM (x, y).
+                item["px"] = 0.5
+                item["py"] = 0.5
+                item["image_source"] = "govmap"
+            elif sat_uploaded_now:
+                # Newly uploaded stitched Web Mercator tile grid.
+                px, py = target_pixel_fraction(item["lat"], item["lon"])
+                item["px"] = round(px, 6)
+                item["py"] = round(py, 6)
+                item.pop("image_source", None)
+            elif item.get("image_source") == "govmap":
+                # Preserved GovMap entry already uploaded in a previous run.
+                item["px"] = 0.5
+                item["py"] = 0.5
+            else:
+                # Existing legacy stitched Web Mercator tile grid.
+                px, py = target_pixel_fraction(item["lat"], item["lon"])
+                item["px"] = round(px, 6)
+                item["py"] = round(py, 6)
+            updated_sat += 1
+        if (map_key in already_uploaded) or map_uploaded_now:
+            item["supabase_map_url"] = public_url(map_key)
+            updated_map += 1
 
     with open(OUTPUT_CSV, "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False, separators=(",", ":"))
 
-    print(f"data.json updated: {updated} entries got supabase_url")
+    print(f"data.json updated: {updated_sat} supabase_url, {updated_map} supabase_map_url")
+
+
+def cli():
+    parser = argparse.ArgumentParser(description="Upload synagogue JPEG pairs to Supabase Storage")
+    parser.add_argument(
+        "--overwrite",
+        action="store_true",
+        help="Re-upload and overwrite existing keys in Supabase Storage (e.g. replacing ESRI images with GovMap)",
+    )
+    args = parser.parse_args()
+    asyncio.run(main(overwrite=args.overwrite))
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    cli()

@@ -26,6 +26,13 @@ BOUNDING_BOX  = "29.45,34.2,33.35,35.9"
 TILE_ZOOM = 17
 TILE_GRID = 3
 
+# Verified live GovMap embed settings (identical scales for b=0 and b=1).
+GOVMAP_BG_MAP       = 0    # רחובות ומבנים (streets & buildings)
+GOVMAP_BG_SAT       = 1    # תצלום אוויר (aerial orthophoto)
+GOVMAP_MIN_ZOOM     = 8    # 1:15,000
+GOVMAP_MAX_ZOOM     = 13   # 1:500
+GOVMAP_DEFAULT_ZOOM = 11   # 1:2,000 (~220 m across)
+
 
 # ── Geo helpers ───────────────────────────────────────────────────────────────
 def calculate_bearing(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
@@ -81,6 +88,108 @@ def target_pixel_fraction(
     )
 
 
+def wgs84_to_itm(lat_deg: float, lon_deg: float) -> tuple[float, float]:
+    """
+    Convert WGS84 (EPSG:4326) latitude/longitude in degrees to Israeli
+    Transverse Mercator (EPSG:2039 / IG05/12) easting/northing in metres.
+
+    Applies the official Survey of Israel 7-parameter Helmert transform
+    (EPSG:9676, ~0.5 m accuracy; PROJ Position Vector
+    +towgs84=23.772,17.49,17.859,-0.3132,-1.85274,1.67299,-5.4262), matching
+    wgs84ToItm() in docs/index.html.
+    """
+    sec2rad = math.pi / (180.0 * 3600.0)
+
+    # 1. WGS84 geodetic (h = 0) → ECEF
+    a_w  = 6378137.0
+    f_w  = 1.0 / 298.257223563
+    e2_w = 2.0 * f_w - f_w * f_w
+    lat  = math.radians(lat_deg)
+    lon  = math.radians(lon_deg)
+    s_lat, c_lat = math.sin(lat), math.cos(lat)
+    s_lon, c_lon = math.sin(lon), math.cos(lon)
+    n_w = a_w / math.sqrt(1.0 - e2_w * s_lat * s_lat)
+    x_w = n_w * c_lat * c_lon
+    y_w = n_w * c_lat * s_lon
+    z_w = n_w * (1.0 - e2_w) * s_lat
+
+    # 2. Inverse Helmert (WGS84 → Israel 1993 / GRS80)
+    tx, ty, tz = 23.772, 17.49, 17.859
+    rx = -0.3132  * sec2rad
+    ry = -1.85274 * sec2rad
+    rz =  1.67299 * sec2rad
+    scale = 1.0 - 5.4262e-6
+    dx = (x_w - tx) / scale
+    dy = (y_w - ty) / scale
+    dz = (z_w - tz) / scale
+    x_i =  dx + rz * dy - ry * dz
+    y_i = -rz * dx + dy + rx * dz
+    z_i =  ry * dx - rx * dy + dz
+
+    # 3. ECEF → GRS80 geodetic
+    a  = 6378137.0
+    f  = 1.0 / 298.257222100882711
+    e2 = 2.0 * f - f * f
+    lon_i = math.atan2(y_i, x_i)
+    p = math.hypot(x_i, y_i)
+    lat_i = math.atan2(z_i, p * (1.0 - e2))
+    for _ in range(6):
+        sl = math.sin(lat_i)
+        n_i = a / math.sqrt(1.0 - e2 * sl * sl)
+        lat_i = math.atan2(z_i + e2 * n_i * sl, p)
+
+    # 4. Transverse Mercator projection (EPSG:2039 ITM)
+    lat0 = math.radians(31.73439361111111)
+    lon0 = math.radians(35.20451694444445)
+    k0   = 1.0000067
+    x0   = 219529.584
+    y0   = 626907.390
+    ep2  = e2 / (1.0 - e2)
+    e4   = e2 * e2
+    e6   = e4 * e2
+
+    def meridional_arc(phi: float) -> float:
+        return a * (
+            (1.0 - e2 / 4.0 - 3.0 * e4 / 64.0 - 5.0 * e6 / 256.0) * phi
+            - (3.0 * e2 / 8.0 + 3.0 * e4 / 32.0 + 45.0 * e6 / 1024.0) * math.sin(2.0 * phi)
+            + (15.0 * e4 / 256.0 + 45.0 * e6 / 1024.0) * math.sin(4.0 * phi)
+            - (35.0 * e6 / 3072.0) * math.sin(6.0 * phi)
+        )
+
+    sl, cl, tl = math.sin(lat_i), math.cos(lat_i), math.tan(lat_i)
+    n_val = a / math.sqrt(1.0 - e2 * sl * sl)
+    t_val = tl * tl
+    c_val = ep2 * cl * cl
+    a_val = cl * (lon_i - lon0)
+    a2    = a_val * a_val
+
+    easting = x0 + k0 * n_val * (
+        a_val
+        + (1.0 - t_val + c_val) * (a2 * a_val) / 6.0
+        + (5.0 - 18.0 * t_val + t_val * t_val + 72.0 * c_val - 58.0 * ep2) * (a2 * a2 * a_val) / 120.0
+    )
+    northing = y0 + k0 * (
+        meridional_arc(lat_i) - meridional_arc(lat0) + n_val * tl * (
+            a2 / 2.0
+            + (5.0 - t_val + 9.0 * c_val + 4.0 * c_val * c_val) * (a2 * a2) / 24.0
+            + (61.0 - 58.0 * t_val + t_val * t_val + 600.0 * c_val - 330.0 * ep2) * (a2 * a2 * a2) / 720.0
+        )
+    )
+    return easting, northing
+
+
+def govmap_embed_url(
+    lat: float,
+    lon: float,
+    background: int = GOVMAP_BG_SAT,
+    zoom: int = GOVMAP_DEFAULT_ZOOM,
+) -> str:
+    """Return the minimal GovMap embed URL centred on (lat, lon) in ITM."""
+    x, y = wgs84_to_itm(lat, lon)
+    z = max(GOVMAP_MIN_ZOOM, min(GOVMAP_MAX_ZOOM, int(round(zoom))))
+    return f"https://www.govmap.gov.il/map.html?c={x:.2f},{y:.2f}&z={z}&b={int(background)}"
+
+
 def osm_edit_url(osm_id: str, lat: float, lon: float, osm_type: str | None = None, zoom: int = 19) -> str:
     """Return an OpenStreetMap URL that opens the synagogue directly in the editor."""
     coords = f"#map={zoom}/{lat}/{lon}"
@@ -105,6 +214,14 @@ def sanitize_filename(name: str) -> str:
     return s[:50]
 
 
+def map_path_for(sat_path: str) -> str:
+    """Return the companion `_map` image path for a satellite image path."""
+    if not sat_path:
+        return ""
+    stem, ext = os.path.splitext(sat_path)
+    return f"{stem}_map{ext}"
+
+
 def image_paths_for(osm_id: str, name: str) -> tuple[str, str]:
     """
     Return (sat_path, map_path) for a given synagogue.
@@ -115,7 +232,7 @@ def image_paths_for(osm_id: str, name: str) -> tuple[str, str]:
     last_digit = osm_id[-1] if osm_id[-1].isdigit() else "0"
     sub_dir    = os.path.join(IMAGES_DIR, f"folder_{last_digit}")
     sat_path   = os.path.join(sub_dir, f"{osm_id}_{clean}.png")
-    map_path   = os.path.join(sub_dir, f"{osm_id}_{clean}_map.png")
+    map_path   = map_path_for(sat_path)
     return sat_path, map_path
 
 
@@ -132,8 +249,8 @@ def initialize_dataframe() -> pd.DataFrame:
         df = pd.read_csv(OUTPUT_CSV, dtype={"osm_id": str})
 
         # Backfill any columns added in later versions
-        for col in ("osm_type", "last_captured_date", "error_message", "image_path", "status",
-                    "name", "city", "address"):
+        for col in ("osm_type", "last_captured_date", "error_message", "image_path",
+                    "image_source", "status", "name", "city", "address"):
             if col in df.columns:
                 df[col] = df[col].astype(object)
 

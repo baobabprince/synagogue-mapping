@@ -36,6 +36,7 @@ from utils import (
     TARGET_COORDS,
     OUTPUT_CSV,
     IMAGES_DIR,
+    map_path_for,
     osm_edit_url,
     osm_view_url,
     target_pixel_fraction,
@@ -152,10 +153,11 @@ def blend_images(sat: Image.Image, osm: Image.Image, opacity: float) -> Image.Im
     Blend satellite and OSM images.
     opacity=0 → pure satellite, opacity=1 → pure OSM map.
     """
+    clamped = max(0.0, min(1.0, float(opacity)))
     sat = sat.convert("RGBA")
     osm = osm.convert("RGBA").resize(sat.size, Image.LANCZOS)
     osm_with_alpha = osm.copy()
-    osm_with_alpha.putalpha(int(opacity * 255))
+    osm_with_alpha.putalpha(round(clamped * 255))
     result = Image.alpha_composite(sat, osm_with_alpha)
     return result.convert("RGB")
 
@@ -404,7 +406,7 @@ def main():
 
                 # ── Load images ───────────────────────────────────────────────
                 sat_path = row["image_path"]
-                map_path = sat_path.replace(".png", "_map.png") if sat_path else ""
+                map_path = map_path_for(sat_path)
                 sat_ok   = bool(sat_path and os.path.exists(sat_path))
                 map_ok   = bool(map_path and os.path.exists(map_path))
 
@@ -420,12 +422,16 @@ def main():
                     elif layer_mode == "Map only" and map_ok:
                         display_img = Image.open(map_path).convert("RGB")
                     else:
+                        if layer_mode in ("Blend", "Map only") and not map_ok:
+                            st.caption("ℹ️ Map image (`_map.png`) not found locally — showing satellite only.")
                         display_img = sat_img.copy()
 
-                    # The raw tiles are centred on a tile boundary, not on the
-                    # synagogue itself, so either re-centre the image or point the
-                    # arrow at the building's real pixel.
-                    if center_view:
+                    # GovMap screenshots are already centred on the synagogue (ITM);
+                    # legacy stitched tile grids are centred on a tile boundary.
+                    is_govmap = str(row.get("image_source", "")).strip().lower() == "govmap"
+                    if is_govmap:
+                        anchor = None
+                    elif center_view:
                         display_img = recenter_on_point(display_img, row["lat"], row["lon"])
                         anchor = None
                     else:

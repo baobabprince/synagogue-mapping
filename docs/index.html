@@ -214,21 +214,94 @@
   .ds-label { font-size: 0.6rem; color: var(--text2); text-transform: uppercase; letter-spacing: .4px; }
   .ds-value { font-size: 0.88rem; font-weight: 700; margin-top: 1px; }
 
-  /* govmap iframe */
+  /* govmap dual iframes (b=1 aerial base + b=0 streets/buildings overlay) */
   .govmap-wrap {
     flex: 1;
     position: relative;
     background: var(--surface2);
     min-height: 0;
+    overflow: hidden;
   }
-  #govmap-frame {
+  .govmap-frame {
+    position: absolute;
+    inset: 0;
     width: 100%;
     height: 100%;
     border: none;
     display: block;
+    visibility: hidden;
   }
+  .govmap-frame.locked {
+    pointer-events: none;
+  }
+  #govmap-sat-frame {
+    z-index: 2;
+  }
+  #govmap-map-frame {
+    z-index: 3;
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity .06s linear;
+  }
+  .govmap-zoom-ctrl {
+    position: absolute;
+    top: 10px;
+    left: 10px;
+    z-index: 16;
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    background: rgba(15, 17, 23, 0.86);
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    padding: 2px;
+    direction: ltr;
+    box-shadow: 0 2px 8px rgba(0, 0, 0, .4);
+  }
+  .govmap-zoom-ctrl.hidden { display: none; }
+  .govmap-zoom-ctrl button {
+    background: transparent;
+    border: none;
+    color: var(--text);
+    width: 24px;
+    height: 22px;
+    border-radius: 5px;
+    cursor: pointer;
+    font-size: 0.9rem;
+    font-weight: 700;
+    line-height: 1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    transition: background .15s;
+  }
+  .govmap-zoom-ctrl button:hover:not(:disabled) { background: var(--border); }
+  .govmap-zoom-ctrl button:disabled { opacity: .35; cursor: default; }
+  #govmap-scale-label {
+    font-size: 0.65rem;
+    color: var(--text2);
+    padding: 0 5px;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  .govmap-sync-badge {
+    position: absolute;
+    top: 10px;
+    right: 10px;
+    z-index: 16;
+    pointer-events: none;
+    background: rgba(15, 17, 23, 0.78);
+    border: 1px solid var(--border);
+    color: var(--text2);
+    font-size: 0.62rem;
+    padding: 3px 7px;
+    border-radius: 6px;
+    white-space: nowrap;
+  }
+  .govmap-sync-badge.hidden { display: none; }
   .govmap-loading {
     position: absolute; inset: 0;
+    z-index: 20;
     display: flex; flex-direction: column; align-items: center; justify-content: center;
     gap: 10px; color: var(--text2); font-size: 0.8rem;
     background: var(--surface2);
@@ -237,6 +310,62 @@
   .govmap-loading.hidden { display: none; }
   .spinner { width: 26px; height: 26px; border: 3px solid var(--border); border-top-color: var(--accent); border-radius: 50%; animation: spin .8s linear infinite; }
   @keyframes spin { to { transform: rotate(360deg); } }
+
+  /* Detail map layer blend bar */
+  .layer-blend-bar {
+    display: flex; flex-direction: column; gap: 6px;
+    padding: 7px 12px;
+    border-top: 1px solid var(--border);
+    background: var(--surface);
+    flex-shrink: 0;
+  }
+  .blend-bar-row {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 6px; flex-wrap: wrap;
+  }
+  .seg-group {
+    display: inline-flex; gap: 2px;
+    background: var(--surface2);
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    padding: 2px;
+    flex-shrink: 0;
+  }
+  .seg-group.hidden { display: none; }
+  .seg-btn {
+    background: transparent; border: none;
+    color: var(--text2);
+    font-family: inherit;
+    font-size: 0.7rem;
+    padding: 3px 8px;
+    border-radius: 5px;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background .15s, color .15s;
+  }
+  .seg-btn:hover:not(.active):not(:disabled) { background: var(--border); color: var(--text); }
+  .seg-btn.active { background: var(--accent); color: #fff; }
+  .seg-btn:disabled { opacity: .38; cursor: default; }
+  .opacity-ctrl {
+    display: flex; align-items: center; gap: 8px;
+    width: 100%;
+    font-size: 0.72rem; color: var(--text2);
+    white-space: nowrap;
+  }
+  .opacity-ctrl input[type=range] {
+    flex: 1; min-width: 80px; width: auto;
+    accent-color: var(--accent);
+    cursor: pointer;
+  }
+  .opacity-val {
+    min-width: 34px;
+    text-align: left;
+    direction: ltr;
+    font-variant-numeric: tabular-nums;
+    font-size: 0.7rem;
+    color: var(--text);
+    font-weight: 600;
+  }
 
   /* Arrow overlay controls */
   .arrow-bar {
@@ -247,6 +376,8 @@
     flex-shrink: 0;
   }
   .arrow-bar label { font-size: 0.72rem; color: var(--text2); display: flex; align-items: center; gap: 5px; cursor: pointer; white-space: nowrap; }
+  .arrow-bar label.disabled { opacity: .42; cursor: not-allowed; }
+  .arrow-bar label.disabled .toggle-track { cursor: not-allowed; }
   input[type=range] { width: 65px; accent-color: var(--accent); }
   input[type=color] { width: 22px; height: 22px; border: none; border-radius: 4px; padding: 0; cursor: pointer; background: none; }
 
@@ -257,8 +388,9 @@
   .toggle-thumb { position: absolute; top: 2px; left: 2px; width: 13px; height: 13px; background: white; border-radius: 50%; transition: transform .2s; pointer-events: none; }
   .toggle input:checked ~ .toggle-thumb { transform: translateX(13px); }
 
-  /* Arrow canvas overlay */
+  /* Canvas layers: satellite (5) → superimposed map (6) → direction arrow (10) */
   .govmap-wrap canvas#arrow-canvas,
+  .govmap-wrap canvas#map-canvas,
   .govmap-wrap canvas#img-canvas {
     position: absolute;
     inset: 0;
@@ -270,13 +402,60 @@
     pointer-events: none;
     z-index: 10;
   }
+  .govmap-wrap canvas#map-canvas {
+    pointer-events: none;
+    z-index: 6;
+    display: none;
+    opacity: 0;
+  }
   .govmap-wrap canvas#img-canvas {
     z-index: 5;
   }
 
-  /* OSM edit action bar */
+  .map-status-pill {
+    position: absolute;
+    bottom: 10px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 15;
+    pointer-events: none;
+    background: rgba(15, 17, 23, 0.86);
+    border: 1px solid var(--border);
+    color: var(--text);
+    font-size: 0.7rem;
+    padding: 4px 10px;
+    border-radius: 999px;
+    white-space: nowrap;
+    max-width: calc(100% - 24px);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    box-shadow: 0 2px 8px rgba(0, 0, 0, .4);
+  }
+  .map-status-pill.hidden { display: none; }
+  .map-status-pill.error {
+    border-color: var(--danger);
+    color: #ffd0d0;
+  }
+
+  .detail-map-attrib {
+    position: absolute;
+    bottom: 4px;
+    left: 6px;
+    z-index: 14;
+    background: rgba(15, 17, 23, 0.68);
+    color: var(--text2);
+    text-decoration: none;
+    font-size: 0.58rem;
+    padding: 1px 5px;
+    border-radius: 4px;
+    direction: ltr;
+  }
+  .detail-map-attrib:hover { color: var(--text); }
+  .detail-map-attrib.hidden { display: none; }
+
+  /* OSM / GovMap external action bar */
   .detail-osm-bar {
-    display: flex; gap: 6px;
+    display: flex; gap: 6px; flex-wrap: wrap;
     padding: 7px 12px 0;
     border-top: 1px solid var(--border);
     flex-shrink: 0;
@@ -337,13 +516,32 @@
     position: absolute;
     top: 10px; right: 10px;
     z-index: 400;
-    display: flex; gap: 3px; flex-wrap: wrap;
+    display: flex; flex-direction: column; align-items: stretch; gap: 4px;
     max-width: calc(100% - 60px);
     background: var(--surface);
     border: 1px solid var(--border);
     border-radius: 8px;
     padding: 3px;
     box-shadow: 0 2px 10px rgba(0,0,0,.35);
+  }
+  .map-layer-btns {
+    display: flex; gap: 3px; flex-wrap: wrap;
+  }
+  .map-blend-row {
+    display: flex; align-items: center; gap: 8px;
+    padding: 4px 7px 3px;
+    border-top: 1px solid var(--border);
+    font-size: 0.71rem; color: var(--text2);
+  }
+  .map-blend-row.hidden { display: none; }
+  .map-blend-row label {
+    display: flex; align-items: center; gap: 6px;
+    flex: 1; white-space: nowrap;
+  }
+  .map-blend-row input[type=range] {
+    flex: 1; min-width: 80px; width: auto;
+    accent-color: var(--accent);
+    cursor: pointer;
   }
   .layer-btn {
     background: transparent; border: none;
@@ -408,10 +606,20 @@
   <!-- Map -->
   <div id="map">
     <div class="map-layer-ctrl" role="group" aria-label="בחירת מפת בסיס">
-      <button class="layer-btn active" data-layer="hybrid" aria-pressed="true" title="תצלום לוויין ESRI עם שמות ערים, גבולות, כבישים ורחובות">🛰 לוויין + שמות</button>
-      <button class="layer-btn" data-layer="sat" aria-pressed="false" title="תצלום לוויין ESRI נקי ללא תוויות">🛰 לוויין</button>
-      <button class="layer-btn" data-layer="osm" aria-pressed="false" title="מפת OpenStreetMap עם שמות ערים ורחובות בעברית (ללא תמונת לוויין)">🗺 מפת OSM</button>
-      <button class="layer-btn" data-layer="esri" aria-pressed="false" title="מפת רחובות ESRI (ללא תמונת לוויין)">🛣 מפת ESRI</button>
+      <div class="map-layer-btns">
+        <button class="layer-btn active" data-layer="hybrid" aria-pressed="true" title="תצלום לוויין ESRI עם שמות ערים, גבולות, כבישים ורחובות">🛰 לוויין + שמות</button>
+        <button class="layer-btn" data-layer="sat" aria-pressed="false" title="תצלום לוויין ESRI נקי ללא תוויות">🛰 לוויין</button>
+        <button class="layer-btn" data-layer="blend" aria-pressed="false" title="שכבת מפה על גבי תצלום לוויין עם שליטה ברמת השקיפות">🌓 שילוב מפה</button>
+        <button class="layer-btn" data-layer="osm" aria-pressed="false" title="מפת OpenStreetMap עם שמות ערים ורחובות בעברית (ללא תמונת לוויין)">🗺 מפת OSM</button>
+        <button class="layer-btn" data-layer="esri" aria-pressed="false" title="מפת רחובות ESRI (ללא תמונת לוויין)">🛣 מפת ESRI</button>
+      </div>
+      <div class="map-blend-row hidden" id="main-map-blend-row">
+        <label title="רמת השקיפות של מפת OSM על גבי תצלום הלוויין (0% לוויין בלבד, 100% מפה בלבד)">
+          <span>שקיפות מפת OSM</span>
+          <input type="range" id="main-map-opacity" min="0" max="100" step="1" value="50" aria-label="שקיפות מפת OSM על גבי הלוויין במפה הראשית">
+          <span class="opacity-val" id="main-map-opacity-val">50%</span>
+        </label>
+      </div>
     </div>
   </div>
 
@@ -429,19 +637,55 @@
       <div class="ds"><div class="ds-label">📍 כתובת</div><div class="ds-value" id="detail-addr" style="font-size:.68rem;line-height:1.2">—</div></div>
     </div>
 
-    <!-- govmap iframe -->
+    <!-- dual synced govmap iframes (b=1 aerial base, b=0 map overlay) / saved canvas stack -->
     <div class="govmap-wrap">
-      <iframe id="govmap-frame"
-        title="GovMap"
-        allowfullscreen
-        loading="lazy">
+      <iframe id="govmap-sat-frame" class="govmap-frame locked"
+        title="GovMap — תצלום אוויר (b=1)"
+        referrerpolicy="strict-origin-when-cross-origin"
+        allowfullscreen>
+      </iframe>
+      <iframe id="govmap-map-frame" class="govmap-frame locked"
+        title="GovMap — מפת רחובות ומבנים (b=0)"
+        referrerpolicy="strict-origin-when-cross-origin"
+        allowfullscreen>
       </iframe>
       <canvas id="img-canvas"></canvas>
+      <canvas id="map-canvas"></canvas>
       <canvas id="arrow-canvas"></canvas>
+      <div class="govmap-zoom-ctrl hidden" id="govmap-zoom-ctrl" role="group" aria-label="זום מסונכרן ב-GovMap">
+        <button type="button" id="govmap-zoom-in" title="התקרב (מסונכרן לשתי שכבות GovMap)" aria-label="התקרב ב-GovMap">+</button>
+        <span id="govmap-scale-label" title="קנה מידה GovMap (רשת ישראל ITM EPSG:2039)">1:2,000</span>
+        <button type="button" id="govmap-zoom-out" title="התרחק (מסונכרן לשתי שכבות GovMap)" aria-label="התרחק ב-GovMap">−</button>
+      </div>
+      <div class="govmap-sync-badge hidden" id="govmap-sync-badge" title="שכבת רחובות ומבנים (b=0) ושכבת תצלום אוויר (b=1) של GovMap נעולות ומסונכרנות ברשת ישראל ITM (EPSG:2039)">
+        🔒 GovMap · ITM
+      </div>
+      <a id="detail-map-attrib" class="detail-map-attrib hidden" href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">© OpenStreetMap</a>
+      <div class="map-status-pill hidden" id="map-status-pill" aria-live="polite"></div>
       <div class="govmap-loading" id="govmap-loading">
         <div class="spinner"></div>
-        <span>טוען תמונה…</span>
+        <span id="govmap-loading-text">טוען GovMap…</span>
       </div>
+    </div>
+
+    <!-- Map overlay / opacity controls -->
+    <div class="layer-blend-bar" id="detail-blend-bar" aria-label="בקרת שכבת מפה על גבי לוויין">
+      <div class="blend-bar-row">
+        <div class="seg-group" role="group" aria-label="מצב תצוגת שכבות">
+          <button type="button" class="seg-btn active" data-detail-mode="sat" aria-pressed="true" title="תצלום אוויר בלבד (0% מפה)">🛰 לוויין</button>
+          <button type="button" class="seg-btn" data-detail-mode="blend" aria-pressed="false" title="מפת GovMap (b=0) סופראימפוז על גבי תצלום אוויר GovMap (b=1)">🌓 שילוב</button>
+          <button type="button" class="seg-btn" data-detail-mode="map" aria-pressed="false" title="מפת רחובות ומבנים בלבד (100% מפה)">🗺 מפה</button>
+        </div>
+        <div class="seg-group" id="detail-src-group" role="group" aria-label="מקור תצוגה">
+          <button type="button" class="seg-btn active" data-detail-src="govmap" aria-pressed="true" title="זוג מפות GovMap מוטמעות ומסונכרנות (b=0 על b=1, רשת ישראל ITM)">GovMap</button>
+          <button type="button" class="seg-btn" data-detail-src="canvas" aria-pressed="false" title="תמונה שמורה (מקומית / Supabase) עם אפשרות מירכוז והורדת PNG">תמונה</button>
+        </div>
+      </div>
+      <label class="opacity-ctrl" title="שינוי רמת השקיפות של המפה ביחס לתצלום האוויר (0% לוויין בלבד, 100% מפה בלבד)">
+        <span id="detail-opacity-label">שקיפות GovMap (b=0)</span>
+        <input type="range" id="detail-map-opacity" min="0" max="100" step="1" value="0" aria-label="שקיפות שכבת המפה ביחס ללוויין">
+        <span class="opacity-val" id="detail-map-opacity-val">0%</span>
+      </label>
     </div>
 
     <!-- Arrow controls -->
@@ -454,10 +698,9 @@
         </span>
         חץ כיוון
       </label>
-      <label>
+      <label id="center-toggle-label" title="במצב תמונה שמורה: כבוי — החץ יוצא מהפיקסל האמיתי של בית הכנסת; דלוק — התמונה מוזזת כך שבית הכנסת במרכז. במצב GovMap בית הכנסת ממורכז אוטומטית.">
         <span class="toggle">
-          <input type="checkbox" id="center-toggle"
-                 title="כבוי: החץ יוצא מהפיקסל האמיתי של בית הכנסת, התמונה לא נגעת. דלוק: התמונה מוזזת כך שבית הכנסת במרכז.">
+          <input type="checkbox" id="center-toggle">
           <div class="toggle-track"></div>
           <div class="toggle-thumb"></div>
         </span>
@@ -465,19 +708,14 @@
       </label>
       <label>צבע <input type="color" id="arrow-color" value="#FFD700"></label>
       <label>עובי <input type="range" id="arrow-width" min="1" max="10" value="4"></label>
-      <label id="layer-toggle-label">
-        <span class="toggle">
-          <input type="checkbox" id="layer-toggle" checked>
-          <div class="toggle-track"></div>
-          <div class="toggle-thumb"></div>
-        </span>
-        לוויין
-      </label>
     </div>
 
     <div class="detail-osm-bar">
       <a id="btn-osm-edit" class="btn-osm-edit" href="#" target="_blank" rel="noopener noreferrer" title="פתיחה לעריכה ישירה בעורך OpenStreetMap">
         ✏️ עריכה ב-OSM
+      </a>
+      <a id="btn-govmap-open" class="btn-osm-view" href="#" target="_blank" rel="noopener noreferrer" title="פתיחת בית הכנסת בפורטל GovMap בחלון חדש (קואורדינטות ITM)">
+        🗺 GovMap ↗
       </a>
       <a id="btn-osm-view" class="btn-osm-view" href="#" target="_blank" rel="noopener noreferrer" title="צפייה בפרטי האובייקט ב-OpenStreetMap">
         <span id="detail-osm-id">OSM</span> ↗
@@ -517,8 +755,23 @@ const DOME     = [31.7781, 35.2354];
 // Geometry of the downloaded tiles — must match src/utils.py: TILE_ZOOM / TILE_GRID.
 const TILE_ZOOM = 17;
 const TILE_GRID = 3;
+// Verified live GovMap embed zoom levels (identical scales for b=0 and b=1).
+const GOVMAP_MIN_ZOOM     = 8;
+const GOVMAP_MAX_ZOOM     = 13;
+const GOVMAP_DEFAULT_ZOOM = 11; // 1:2,000 (~220 m across on a 420 px panel)
+const GOVMAP_BG_MAP       = 0;  // רחובות ומבנים (streets & buildings)
+const GOVMAP_BG_SAT       = 1;  // תצלום אוויר (aerial orthophoto)
+const GOVMAP_SCALES = {
+  8:  '1:15,000',
+  9:  '1:8,000',
+  10: '1:4,000',
+  11: '1:2,000',
+  12: '1:1,000',
+  13: '1:500',
+};
+const GOVMAP_LOAD_TIMEOUT_MS = 6000;
 // When running via src/server.py locally, images are served from /img/.
-// On GitHub Pages there are no local images — fall back to govmap iframe.
+// On GitHub Pages there are no local images — fall back to Supabase / GovMap.
 const IS_LOCAL = location.hostname === 'localhost' || location.hostname === '127.0.0.1';
 
 // ── State ─────────────────────────────────────────────────────────────────────
@@ -530,7 +783,14 @@ let searchQuery  = '';
 let arrowOn     = true;
 let arrowColor  = '#FFD700';
 let arrowWidth  = 4;
-let govmapSat   = true;   // true = satellite (b=2), false = streets (b=0)
+let activeMainLayer = 'hybrid';
+let mainMapOpacity  = 50; // 0–100 (%) for main map OSM blend mode
+let detailLayerMode   = 'sat';    // 'sat' | 'blend' | 'map'
+let detailMapOpacity  = 0;        // 0–100 (%) active map opacity in detail panel
+let lastBlendOpacity  = 50;       // remembered 1–99 (%) opacity when clicking "שילוב"
+let detailSourcePref  = 'govmap'; // 'govmap' (dual synced b=0 over b=1) | 'canvas' (saved image)
+let detailDisplayMode = 'govmap'; // active display mode: 'govmap' | 'canvas'
+let govmapZoom        = GOVMAP_DEFAULT_ZOOM;
 
 // ── Map setup ─────────────────────────────────────────────────────────────────
 const map = L.map('map', { center: [31.5, 35.0], zoom: 8, zoomControl: true });
@@ -552,12 +812,17 @@ const labelsTile = L.tileLayer(
 
 const osmTile = L.tileLayer(
   'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',
-  { attribution: '© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a>', maxZoom: 19, zIndex: 1 }
+  {
+    attribution: '© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a>',
+    maxZoom: 19,
+    zIndex: 2,
+    referrerPolicy: 'strict-origin-when-cross-origin',
+  }
 );
 
 const esriStreetTile = L.tileLayer(
   'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}',
-  { attribution: '© Esri, HERE, Garmin, © OpenStreetMap', maxZoom: 19, zIndex: 1 }
+  { attribution: '© Esri, HERE, Garmin, © OpenStreetMap', maxZoom: 19, zIndex: 2 }
 );
 
 const BASE_LAYERS = {
@@ -569,13 +834,23 @@ const BASE_LAYERS = {
 const ALL_BASE_TILES = [satTile, roadsTile, labelsTile, osmTile, esriStreetTile];
 
 function setBaseLayer(mode) {
-  const desired = new Set(BASE_LAYERS[mode] || BASE_LAYERS.hybrid);
+  activeMainLayer = (mode === 'blend' || BASE_LAYERS[mode]) ? mode : 'hybrid';
+  const list = activeMainLayer === 'blend'
+    ? [satTile, osmTile]
+    : BASE_LAYERS[activeMainLayer];
+  const desired = new Set(list);
+
   ALL_BASE_TILES.forEach(layer => {
     if (!desired.has(layer) && map.hasLayer(layer)) map.removeLayer(layer);
   });
   desired.forEach(layer => {
     if (!map.hasLayer(layer)) map.addLayer(layer);
   });
+  osmTile.setOpacity(activeMainLayer === 'blend' ? mainMapOpacity / 100 : 1);
+  esriStreetTile.setOpacity(1);
+
+  const blendRow = document.getElementById('main-map-blend-row');
+  if (blendRow) blendRow.classList.toggle('hidden', activeMainLayer !== 'blend');
 }
 
 setBaseLayer('hybrid');
@@ -583,6 +858,9 @@ setBaseLayer('hybrid');
 const layerCtrl = document.querySelector('.map-layer-ctrl');
 L.DomEvent.disableClickPropagation(layerCtrl);
 L.DomEvent.disableScrollPropagation(layerCtrl);
+if (L.DomEvent.on && L.DomEvent.stopPropagation) {
+  L.DomEvent.on(layerCtrl, 'pointerdown', L.DomEvent.stopPropagation);
+}
 
 function osmEditUrl(s) {
   const type = ['node', 'way', 'relation'].includes(s.osm_type) ? s.osm_type : null;
@@ -743,39 +1021,239 @@ function select(idx) {
   document.getElementById('detail-city').textContent  = s.city    || '—';
   document.getElementById('detail-addr').textContent  = s.address || '—';
 
-  // OSM edit & view links
+  // OSM & GovMap external links
   const osmType = ['node', 'way', 'relation'].includes(s.osm_type) ? s.osm_type : null;
   document.getElementById('btn-osm-edit').href = osmEditUrl(s);
   document.getElementById('btn-osm-view').href = osmViewUrl(s);
   document.getElementById('detail-osm-id').textContent = (osmType ? `${osmType}/` : '') + s.osm_id;
+  updateGovmapPortalLink(s);
 
   // Nav
   document.getElementById('btn-prev').disabled = idx <= 0;
   document.getElementById('btn-next').disabled = idx >= filtered.length - 1;
 
-  // Load image
+  // Load dual GovMap iframes or saved image canvas
   loadImage(s);
 }
 
-// ── Image display — local canvas OR supabase/govmap ──────────────────────────
-//
-//  Priority:
-//  1. IS_LOCAL + image exists on disk  → /img/<path>
-//  2. s.supabase_url exists            → Supabase Storage JPEG
-//  3. fallback                         → govmap iframe
-//
-const frame     = document.getElementById('govmap-frame');
-const imgCanvas = document.getElementById('img-canvas');
-const arrCanvas = document.getElementById('arrow-canvas');
+// ── WGS84 (EPSG:4326) → Israeli Transverse Mercator (EPSG:2039 / IG05/12) ────
+// Uses the official Survey of Israel 7-parameter Helmert transform (EPSG:9676,
+// ~0.5 m accuracy; PROJ Position Vector +towgs84=23.772,17.49,17.859,-0.3132,
+// -1.85274,1.67299,-5.4262) so GovMap centers on the exact synagogue building.
+function wgs84ToItm(latDeg, lonDeg) {
+  const DEG2RAD = Math.PI / 180;
+  const SEC2RAD = Math.PI / (180 * 3600);
 
-// Cache: osm_id → decoded <img> (raw, un-centred tile grid)
-const imageCache = new Map();
-let imageReq = 0;   // guards against a slow image overwriting a newer selection
+  // 1. WGS84 geodetic (h = 0) → ECEF
+  const aW  = 6378137.0;
+  const fW  = 1 / 298.257223563;
+  const e2W = 2 * fW - fW * fW;
+  const lat = latDeg * DEG2RAD;
+  const lon = lonDeg * DEG2RAD;
+  const sLat = Math.sin(lat), cLat = Math.cos(lat);
+  const sLon = Math.sin(lon), cLon = Math.cos(lon);
+  const nW = aW / Math.sqrt(1 - e2W * sLat * sLat);
+  const xW = nW * cLat * cLon;
+  const yW = nW * cLat * sLon;
+  const zW = nW * (1 - e2W) * sLat;
+
+  // 2. Inverse Helmert (WGS84 → Israel 1993 / GRS80)
+  const tx = 23.772, ty = 17.49, tz = 17.859;
+  const rx = -0.3132 * SEC2RAD;
+  const ry = -1.85274 * SEC2RAD;
+  const rz =  1.67299 * SEC2RAD;
+  const scale = 1 - 5.4262e-6;
+  const dx = (xW - tx) / scale;
+  const dy = (yW - ty) / scale;
+  const dz = (zW - tz) / scale;
+  const xI =  dx + rz * dy - ry * dz;
+  const yI = -rz * dx + dy + rx * dz;
+  const zI =  ry * dx - rx * dy + dz;
+
+  // 3. ECEF → GRS80 geodetic
+  const a  = 6378137.0;
+  const f  = 1 / 298.257222100882711;
+  const e2 = 2 * f - f * f;
+  const lonI = Math.atan2(yI, xI);
+  const p = Math.hypot(xI, yI);
+  let latI = Math.atan2(zI, p * (1 - e2));
+  for (let i = 0; i < 6; i++) {
+    const sl = Math.sin(latI);
+    const nI = a / Math.sqrt(1 - e2 * sl * sl);
+    latI = Math.atan2(zI + e2 * nI * sl, p);
+  }
+
+  // 4. Transverse Mercator projection (EPSG:2039 ITM)
+  const lat0 = 31.73439361111111 * DEG2RAD;
+  const lon0 = 35.20451694444445 * DEG2RAD;
+  const k0 = 1.0000067;
+  const x0 = 219529.584;
+  const y0 = 626907.390;
+  const ep2 = e2 / (1 - e2);
+  const e4 = e2 * e2;
+  const e6 = e4 * e2;
+  const meridionalArc = phi => a * (
+    (1 - e2 / 4 - 3 * e4 / 64 - 5 * e6 / 256) * phi
+    - (3 * e2 / 8 + 3 * e4 / 32 + 45 * e6 / 1024) * Math.sin(2 * phi)
+    + (15 * e4 / 256 + 45 * e6 / 1024) * Math.sin(4 * phi)
+    - (35 * e6 / 3072) * Math.sin(6 * phi)
+  );
+
+  const sl = Math.sin(latI), cl = Math.cos(latI), tl = Math.tan(latI);
+  const N = a / Math.sqrt(1 - e2 * sl * sl);
+  const T = tl * tl;
+  const C = ep2 * cl * cl;
+  const A = cl * (lonI - lon0);
+  const A2 = A * A;
+
+  const x = x0 + k0 * N * (
+    A
+    + (1 - T + C) * (A2 * A) / 6
+    + (5 - 18 * T + T * T + 72 * C - 58 * ep2) * (A2 * A2 * A) / 120
+  );
+  const y = y0 + k0 * (
+    meridionalArc(latI) - meridionalArc(lat0) + N * tl * (
+      A2 / 2
+      + (5 - T + 9 * C + 4 * C * C) * (A2 * A2) / 24
+      + (61 - 58 * T + T * T + 600 * C - 330 * ep2) * (A2 * A2 * A2) / 720
+    )
+  );
+  return { x, y };
+}
+
+function clampGovmapZoom(z) {
+  return Math.max(GOVMAP_MIN_ZOOM, Math.min(GOVMAP_MAX_ZOOM, Math.round(Number(z) || GOVMAP_DEFAULT_ZOOM)));
+}
+
+function govmapEmbedUrl(s, bg, zoom = govmapZoom) {
+  const { x, y } = wgs84ToItm(s.lat, s.lon);
+  const z = clampGovmapZoom(zoom);
+  return `https://www.govmap.gov.il/map.html?c=${x.toFixed(2)},${y.toFixed(2)}&z=${z}&b=${bg}`;
+}
+
+function govmapPortalUrl(s, bg, zoom = govmapZoom) {
+  const { x, y } = wgs84ToItm(s.lat, s.lon);
+  const z = clampGovmapZoom(zoom);
+  return `https://www.govmap.gov.il/?c=${x.toFixed(2)},${y.toFixed(2)}&z=${z}&b=${bg}`;
+}
+
+function updateGovmapPortalLink(s) {
+  const link = document.getElementById('btn-govmap-open');
+  if (!link) return;
+  if (!s) { link.href = '#'; return; }
+  const bg = effectiveDetailMapOpacity() >= 0.5 ? GOVMAP_BG_MAP : GOVMAP_BG_SAT;
+  link.href = govmapPortalUrl(s, bg, govmapZoom);
+}
+
+// ── Image / GovMap display ────────────────────────────────────────────────────
+//
+//  Default mode (`govmap`):
+//    Dual synced GovMap embed iframes centered at identical EPSG:2039 ITM coords:
+//      • Base iframe    (#govmap-sat-frame): b=1 — תצלום אוויר (aerial orthophoto)
+//      • Overlay iframe (#govmap-map-frame): b=0 — רחובות ומבנים (opacity 0..1)
+//
+//  Optional mode (`canvas`, when user selects "תמונה" and a saved image exists):
+//    • Base satellite: local /img/<path> (IS_LOCAL) or s.supabase_url
+//    • Companion map:  local _map image or s.supabase_map_url (never ESRI tiles);
+//      if unavailable when blending is requested, switches seamlessly to GovMap.
+//
+const govmapSatFrame  = document.getElementById('govmap-sat-frame');
+const govmapMapFrame  = document.getElementById('govmap-map-frame');
+const imgCanvas       = document.getElementById('img-canvas');
+const mapCanvas       = document.getElementById('map-canvas');
+const arrCanvas       = document.getElementById('arrow-canvas');
+const mapStatusPill   = document.getElementById('map-status-pill');
+const detailMapAttrib = document.getElementById('detail-map-attrib');
+const govmapZoomCtrl  = document.getElementById('govmap-zoom-ctrl');
+const govmapSyncBadge = document.getElementById('govmap-sync-badge');
+
+// Cache: osm_id → decoded <img> (raw, un-centred tile grid for saved canvas mode)
+const imageCache   = new Map();
+// Cache for direct pre-rendered companion _map images (bounded LRU)
+const mapGridCache = new Map();   // `url:...` → { drawable, tainted, attribution, attribHref, complete }
+const MAX_MAP_GRID_CACHE = 80;
+
+let imageReq = 0;   // guards against a slow saved satellite image overwriting a newer selection
+let mapReq   = 0;   // guards against a slow saved _map image overwriting a newer selection
+let currentMapEntry = null; // { osmId, grid, drawable, tainted, attribution, attribHref, complete }
+let mapLoadingKey   = null; // `${osmId}:${grid}` currently in-flight
+let mapFailedKey    = null; // `${osmId}:${grid}` whose direct _map sources failed
+let mapStatusTimer  = null;
+
+let govmapReq       = 0;    // guards against stale iframe onload / timeout events
+let govmapSatUrl    = '';
+let govmapMapUrl    = '';
+let govmapSatReady  = false;
+let govmapMapReady  = false;
+let govmapSatTimer  = null;
+let govmapMapTimer  = null;
+let govmapInitTimer = null;
+let govmapPendingSyn = null; // synagogue waiting for panel width transition before first load
+
+function lruSet(cache, key, value, max) {
+  if (cache.has(key)) cache.delete(key);
+  cache.set(key, value);
+  while (cache.size > max) {
+    cache.delete(cache.keys().next().value);
+  }
+}
+
+function savedImageUrl(s) {
+  if (!s) return '';
+  if (IS_LOCAL && s.image_path) return '/img/' + String(s.image_path).replace(/\\/g, '/');
+  if (s.supabase_url)           return s.supabase_url;
+  return '';
+}
+
+function hasSavedImage(s) {
+  return !!savedImageUrl(s);
+}
 
 function imageSource(s) {
-  if (IS_LOCAL && s.image_path) return { type: 'canvas', url: '/img/' + s.image_path };
-  if (s.supabase_url)           return { type: 'canvas', url: s.supabase_url };
-  return { type: 'iframe' };
+  const url = savedImageUrl(s);
+  if (detailSourcePref === 'canvas' && url) return { type: 'canvas', url };
+  return { type: 'govmap' };
+}
+
+function deriveMapPath(satPath) {
+  if (!satPath) return '';
+  const normalized = String(satPath).replace(/\\/g, '/');
+  const m = normalized.match(/^(.*)(\.[^./]+)$/);
+  return m ? `${m[1]}_map${m[2]}` : `${normalized}_map`;
+}
+
+function mapDirectUrls(s) {
+  const isGovmap = String(s.image_source || '').toLowerCase() === 'govmap';
+  const defaultAttrib = isGovmap ? '© המרכז למיפוי ישראל (GovMap)' : 'מפה שמורה (_map)';
+  const defaultHref   = isGovmap ? 'https://www.govmap.gov.il/' : 'https://www.openstreetmap.org/copyright';
+  const urls = [];
+  if (IS_LOCAL) {
+    const rel = s.map_image_path || deriveMapPath(s.image_path);
+    if (rel) {
+      urls.push({
+        url: '/img/' + String(rel).replace(/\\/g, '/'),
+        attribution: isGovmap ? defaultAttrib : 'מפה מקומית (_map)',
+        attribHref: defaultHref,
+      });
+    }
+  }
+  if (s.supabase_map_url) {
+    urls.push({
+      url: s.supabase_map_url,
+      attribution: defaultAttrib,
+      attribHref: defaultHref,
+    });
+  }
+  return urls;
+}
+
+function deg2tileF(lat, lon, zoom = TILE_ZOOM) {
+  const n    = Math.pow(2, zoom);
+  const latR = lat * Math.PI / 180;
+  return {
+    xf: (lon + 180) / 360 * n,
+    yf: (1 - Math.log(Math.tan(latR) + 1 / Math.cos(latR)) / Math.PI) / 2 * n,
+  };
 }
 
 // Where the synagogue sits inside the stitched tile grid, as a 0–1 fraction.
@@ -787,10 +1265,7 @@ function targetFraction(s, grid = TILE_GRID) {
   // data.json may carry the pre-computed fraction (written by upload_to_supabase.py)
   if (typeof s.px === 'number' && typeof s.py === 'number') return { fx: s.px, fy: s.py };
 
-  const n    = Math.pow(2, TILE_ZOOM);
-  const latR = s.lat * Math.PI / 180;
-  const xf   = (s.lon + 180) / 360 * n;
-  const yf   = (1 - Math.log(Math.tan(latR) + 1 / Math.cos(latR)) / Math.PI) / 2 * n;
+  const { xf, yf } = deg2tileF(s.lat, s.lon, TILE_ZOOM);
   const half = (grid - 1) / 2;
   return {
     fx: (xf - (Math.floor(xf) - half)) / grid,
@@ -804,6 +1279,271 @@ function gridFor(img) {
   const tiles = img.width / 256;
   return (Math.abs(tiles - Math.round(tiles)) < 0.01 && Math.round(tiles) % 2 === 1)
        ? Math.round(tiles) : TILE_GRID;
+}
+
+function effectiveDetailMapOpacity() {
+  if (detailLayerMode === 'sat') return 0;
+  if (detailLayerMode === 'map') return 1;
+  return Math.max(0, Math.min(1, detailMapOpacity / 100));
+}
+
+function setMapStatus(msg, { error = false, autoHideMs = 0 } = {}) {
+  clearTimeout(mapStatusTimer);
+  if (!msg) {
+    mapStatusPill.textContent = '';
+    mapStatusPill.classList.add('hidden');
+    mapStatusPill.classList.remove('error');
+    return;
+  }
+  mapStatusPill.textContent = msg;
+  mapStatusPill.classList.toggle('error', !!error);
+  mapStatusPill.classList.remove('hidden');
+  if (autoHideMs > 0) {
+    mapStatusTimer = setTimeout(() => setMapStatus(''), autoHideMs);
+  }
+}
+
+function setLoadingOverlay(visible, text = '') {
+  const el = document.getElementById('govmap-loading');
+  const tx = document.getElementById('govmap-loading-text');
+  if (tx && text) tx.textContent = text;
+  if (el) el.classList.toggle('hidden', !visible);
+}
+
+function updateGovmapZoomUi() {
+  const scaleEl = document.getElementById('govmap-scale-label');
+  const inBtn   = document.getElementById('govmap-zoom-in');
+  const outBtn  = document.getElementById('govmap-zoom-out');
+  if (scaleEl) scaleEl.textContent = GOVMAP_SCALES[govmapZoom] || `z=${govmapZoom}`;
+  if (inBtn)   inBtn.disabled  = govmapZoom >= GOVMAP_MAX_ZOOM;
+  if (outBtn)  outBtn.disabled = govmapZoom <= GOVMAP_MIN_ZOOM;
+}
+
+function clearGovmapTimers() {
+  clearTimeout(govmapSatTimer);
+  clearTimeout(govmapMapTimer);
+  clearTimeout(govmapInitTimer);
+  govmapSatTimer  = null;
+  govmapMapTimer  = null;
+  govmapInitTimer = null;
+}
+
+function resetGovmapFrames({ unload = true } = {}) {
+  ++govmapReq;
+  clearGovmapTimers();
+  govmapPendingSyn = null;
+  govmapSatFrame.onload = null;
+  govmapMapFrame.onload = null;
+  govmapSatFrame.style.visibility = 'hidden';
+  govmapMapFrame.style.visibility = 'hidden';
+  govmapMapFrame.style.opacity    = '0';
+  if (unload) {
+    if (govmapSatUrl) govmapSatFrame.src = 'about:blank';
+    if (govmapMapUrl) govmapMapFrame.src = 'about:blank';
+    govmapSatUrl   = '';
+    govmapMapUrl   = '';
+    govmapSatReady = false;
+    govmapMapReady = false;
+  }
+}
+
+function setDetailDisplayMode(mode, s = null) {
+  detailDisplayMode = mode === 'canvas' ? 'canvas' : 'govmap';
+  const isCanvas = detailDisplayMode === 'canvas';
+  imgCanvas.style.display = isCanvas ? 'block' : 'none';
+  govmapZoomCtrl.classList.toggle('hidden', isCanvas);
+  govmapSyncBadge.classList.toggle('hidden', isCanvas);
+  if (isCanvas) {
+    resetGovmapFrames({ unload: true });
+  } else {
+    mapCanvas.style.display = 'none';
+    mapCanvas.style.opacity = '0';
+    detailMapAttrib.classList.add('hidden');
+    clearCanvas(imgCanvas);
+    clearCanvas(mapCanvas);
+    updateGovmapZoomUi();
+  }
+
+  const centerInput = document.getElementById('center-toggle');
+  const centerLabel = document.getElementById('center-toggle-label');
+  if (centerInput) centerInput.disabled = !isCanvas;
+  if (centerLabel) centerLabel.classList.toggle('disabled', !isCanvas);
+
+  const opacityLabel = document.getElementById('detail-opacity-label');
+  if (opacityLabel) {
+    opacityLabel.textContent = isCanvas ? 'שקיפות מפה (_map)' : 'שקיפות GovMap (b=0)';
+  }
+
+  const dlBtn = document.getElementById('btn-download');
+  dlBtn.disabled = !isCanvas;
+  dlBtn.title = isCanvas
+    ? 'הורדת התמונה המוצגת (כולל שכבת מפה שמורה וחץ)'
+    : 'הורדת PNG זמינה במצב "תמונה" (מגבלת cross-origin של GovMap)';
+
+  syncDetailSourceButtons(s || (selectedIdx !== null ? filtered[selectedIdx] : null));
+}
+
+function syncDetailSourceButtons(s) {
+  const canCanvas = hasSavedImage(s);
+  document.querySelectorAll('.seg-btn[data-detail-src]').forEach(btn => {
+    const isCanvasBtn = btn.dataset.detailSrc === 'canvas';
+    btn.disabled = isCanvasBtn && !canCanvas;
+    const active = btn.dataset.detailSrc === detailDisplayMode;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+  });
+}
+
+function syncDetailBlendControls() {
+  document.querySelectorAll('.seg-btn[data-detail-mode]').forEach(btn => {
+    const active = btn.dataset.detailMode === detailLayerMode;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+  });
+  const pct = Math.round(effectiveDetailMapOpacity() * 100);
+  const slider = document.getElementById('detail-map-opacity');
+  const readout = document.getElementById('detail-map-opacity-val');
+  slider.value = String(pct);
+  readout.textContent = pct + '%';
+}
+
+function syncGovmapFrameVisibility() {
+  if (detailDisplayMode !== 'govmap') return;
+  const alpha = effectiveDetailMapOpacity();
+  const showSat = alpha < 1 || !govmapMapReady;
+  govmapSatFrame.style.visibility = (govmapSatUrl && govmapSatReady && showSat) ? 'visible' : 'hidden';
+
+  if (alpha > 0 && govmapMapUrl && govmapMapReady) {
+    govmapMapFrame.style.visibility = 'visible';
+    // When fading down from 100% map before b=1 has finished loading, keep b=0
+    // opaque briefly so the viewport does not wash out to dark background.
+    const visualAlpha = (alpha < 1 && !govmapSatReady) ? 1 : alpha;
+    govmapMapFrame.style.opacity = String(visualAlpha);
+  } else {
+    govmapMapFrame.style.visibility = 'hidden';
+    govmapMapFrame.style.opacity = '0';
+  }
+}
+
+function syncDetailMapVisibility() {
+  const alpha = effectiveDetailMapOpacity();
+  if (detailDisplayMode === 'govmap') {
+    mapCanvas.style.display = 'none';
+    mapCanvas.style.opacity = '0';
+    detailMapAttrib.classList.add('hidden');
+    syncGovmapFrameVisibility();
+    if (selectedIdx !== null) updateGovmapPortalLink(filtered[selectedIdx]);
+    return;
+  }
+
+  const hasMap = alpha > 0
+    && currentMapEntry
+    && currentMapEntry.drawable
+    && imageCache.has(currentMapEntry.osmId);
+  if (hasMap) {
+    mapCanvas.style.display = 'block';
+    mapCanvas.style.opacity = String(alpha);
+    detailMapAttrib.textContent = currentMapEntry.attribution || 'מפה שמורה';
+    detailMapAttrib.href = currentMapEntry.attribHref || 'https://www.openstreetmap.org/copyright';
+    detailMapAttrib.classList.remove('hidden');
+  } else {
+    mapCanvas.style.display = 'none';
+    mapCanvas.style.opacity = '0';
+    detailMapAttrib.classList.add('hidden');
+    if (alpha === 0) setMapStatus('');
+  }
+  if (selectedIdx !== null) updateGovmapPortalLink(filtered[selectedIdx]);
+}
+
+function switchToGovmapForBlend(s, notice = '') {
+  detailSourcePref = 'govmap';
+  ++imageReq;
+  ++mapReq;
+  currentMapEntry = null;
+  mapLoadingKey   = null;
+  mapFailedKey    = null;
+  setDetailDisplayMode('govmap', s);
+  loadGovmapDual(s, { showSpinner: true, notice });
+}
+
+function setDetailSource(src) {
+  const next = src === 'canvas' ? 'canvas' : 'govmap';
+  if (selectedIdx === null) {
+    detailSourcePref = next;
+    return;
+  }
+  const s = filtered[selectedIdx];
+  if (next === 'canvas' && !hasSavedImage(s)) return;
+  detailSourcePref = next;
+  if (next === detailDisplayMode) return;
+  // When returning to saved single satellite image with no companion _map file,
+  // reset blend mode to pure satellite so it does not bounce back to GovMap.
+  if (next === 'canvas' && mapDirectUrls(s).length === 0 && effectiveDetailMapOpacity() > 0) {
+    detailLayerMode  = 'sat';
+    detailMapOpacity = 0;
+    syncDetailBlendControls();
+  }
+  loadImage(s);
+}
+
+function setDetailLayerMode(mode) {
+  const prevAlpha = effectiveDetailMapOpacity();
+  if (mode === 'sat') {
+    detailLayerMode = 'sat';
+    detailMapOpacity = 0;
+  } else if (mode === 'map') {
+    detailLayerMode = 'map';
+    detailMapOpacity = 100;
+  } else {
+    detailLayerMode = 'blend';
+    detailMapOpacity = Math.max(1, Math.min(99, lastBlendOpacity || 50));
+  }
+  const nextAlpha = effectiveDetailMapOpacity();
+  if (prevAlpha === 0 && nextAlpha > 0) mapFailedKey = null;
+  syncDetailBlendControls();
+  syncDetailMapVisibility();
+  if (selectedIdx === null) return;
+  if (detailDisplayMode === 'govmap') {
+    syncGovmapFrames(filtered[selectedIdx]);
+  } else if (nextAlpha > 0) {
+    requestDetailMapForCurrent();
+  }
+}
+
+function setDetailMapOpacity(pct) {
+  const prevAlpha = effectiveDetailMapOpacity();
+  const v = Math.max(0, Math.min(100, Math.round(Number(pct) || 0)));
+  detailMapOpacity = v;
+  if (v === 0) {
+    detailLayerMode = 'sat';
+  } else if (v === 100) {
+    detailLayerMode = 'map';
+  } else {
+    detailLayerMode = 'blend';
+    lastBlendOpacity = v;
+  }
+  if (prevAlpha === 0 && v > 0) mapFailedKey = null;
+  syncDetailBlendControls();
+  syncDetailMapVisibility();
+  if (selectedIdx === null) return;
+  if (detailDisplayMode === 'govmap') {
+    syncGovmapFrames(filtered[selectedIdx]);
+  } else if (v > 0) {
+    requestDetailMapForCurrent();
+  }
+}
+
+function setGovmapZoom(nextZoom) {
+  const clamped = clampGovmapZoom(nextZoom);
+  if (clamped === govmapZoom) return;
+  govmapZoom = clamped;
+  updateGovmapZoomUi();
+  if (selectedIdx === null) return;
+  const s = filtered[selectedIdx];
+  updateGovmapPortalLink(s);
+  if (detailDisplayMode === 'govmap') {
+    loadGovmapDual(s, { showSpinner: true });
+  }
 }
 
 const ARROW_MARGIN = 12;   // px kept between the arrow tip and the panel edge
@@ -881,73 +1621,390 @@ function renderImage(s, img) {
   return p;
 }
 
+// Draw the map layer onto mapCanvas using the exact same placement rectangle as
+// the satellite image so both align pixel-for-pixel in anchor & center modes.
+function renderMapImage(s, satImg, mapDrawable, precomputedPlacement = null) {
+  sizeCanvas(mapCanvas);
+  const p   = precomputedPlacement || placement(s, satImg);
+  const ctx = mapCanvas.getContext('2d');
+  ctx.clearRect(0, 0, mapCanvas.width, mapCanvas.height);
+  if (!mapDrawable) return;
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(mapDrawable, p.dx, p.dy, satImg.width * p.k, satImg.height * p.k);
+}
+
 function loadImage(s) {
-  document.getElementById('govmap-loading').classList.remove('hidden');
+  ++imageReq;
+  ++mapReq;
+  currentMapEntry = null;
+  mapLoadingKey   = null;
+  mapFailedKey    = null;
+  sizeCanvas(mapCanvas);
+  clearCanvas(mapCanvas);
+  setMapStatus('');
+
   const src = imageSource(s);
   if (src.type === 'canvas') {
-    frame.style.display     = 'none';
-    imgCanvas.style.display = 'block';
+    setDetailDisplayMode('canvas', s);
+    setLoadingOverlay(true, 'טוען תמונה…');
     loadCanvasImage(s, src.url);
   } else {
-    imgCanvas.style.display = 'none';
-    frame.style.display     = 'block';
-    loadGovmapIframe(s);
+    setDetailDisplayMode('govmap', s);
+    loadGovmapDual(s, { showSpinner: true });
   }
 }
 
-// ── Canvas image (local disk or Supabase URL) ─────────────────────────────────
+// ── Saved canvas image (local disk or Supabase URL) ───────────────────────────
 function loadCanvasImage(s, url) {
-  const loading = document.getElementById('govmap-loading');
   sizeCanvas(imgCanvas);
   sizeCanvas(arrCanvas);
 
   const cached = imageCache.get(s.osm_id);
   if (cached) {
-    renderImage(s, cached);
-    loading.classList.add('hidden');
+    const p = renderImage(s, cached);
+    setLoadingOverlay(false);
     if (arrowOn) drawArrow(s.azimuth_to_dome);
+    if (effectiveDetailMapOpacity() > 0) ensureDetailMap(s, gridFor(cached), p);
     return;
   }
 
   const req = ++imageReq;
+  if (effectiveDetailMapOpacity() > 0 && mapDirectUrls(s).length > 0) {
+    ensureDetailMap(s, TILE_GRID);
+  }
+
   const img = new Image();
   img.crossOrigin = 'anonymous';
+  img.referrerPolicy = 'strict-origin-when-cross-origin';
   img.onload = () => {
     if (req !== imageReq) return;          // user already moved on
     imageCache.set(s.osm_id, img);
-    renderImage(s, img);
-    loading.classList.add('hidden');
+    const p = renderImage(s, img);
+    setLoadingOverlay(false);
+    const actualGrid = gridFor(img);
+    if (currentMapEntry && currentMapEntry.osmId === s.osm_id && currentMapEntry.grid === actualGrid) {
+      renderMapImage(s, img, currentMapEntry.drawable, p);
+      syncDetailMapVisibility();
+    } else if (effectiveDetailMapOpacity() > 0) {
+      if (currentMapEntry && currentMapEntry.grid !== actualGrid) {
+        currentMapEntry = null;
+        clearCanvas(mapCanvas);
+        syncDetailMapVisibility();
+      }
+      ensureDetailMap(s, actualGrid, p);
+    }
     if (arrowOn) drawArrow(s.azimuth_to_dome);
   };
   img.onerror = () => {
     if (req !== imageReq) return;
-    // Image URL failed — fall back to govmap iframe
-    loading.classList.add('hidden');
-    imgCanvas.style.display = 'none';
-    frame.style.display     = 'block';
-    loadGovmapIframe(s);
+    // Saved image URL failed — fall back cleanly to dual GovMap iframes
+    ++mapReq;
+    currentMapEntry = null;
+    mapLoadingKey   = null;
+    setDetailDisplayMode('govmap', s);
+    loadGovmapDual(s, { showSpinner: true });
   };
   img.src = url;
 }
 
-// ── Remote mode ───────────────────────────────────────────────────────────────
-let frameLoadTimer = null;
+// ── Saved companion _map image loader (local _map / supabase_map_url only) ────
+function isSameOriginUrl(url) {
+  try {
+    return new URL(url, location.href).origin === location.origin;
+  } catch {
+    return false;
+  }
+}
 
-function loadGovmapIframe(s) {
-  const loading = document.getElementById('govmap-loading');
-  anchor = null;   // govmap draws its own map — we cannot know where the building lands
-  clearTimeout(frameLoadTimer);
-  frame.onload = () => {
-    loading.classList.add('hidden');
-    sizeCanvas(arrCanvas);
-    if (arrowOn) drawArrow(s.azimuth_to_dome);
+// Try loading with CORS enabled (so PNG download stays untainted); for cross-origin
+// URLs, retry once without crossOrigin so display/blending still works if CORS fails.
+function loadImgWithCorsFallback(url) {
+  return new Promise((resolve, reject) => {
+    const sameOrigin = isSameOriginUrl(url);
+    const attempt = (useCors) => {
+      const img = new Image();
+      if (useCors) img.crossOrigin = 'anonymous';
+      img.referrerPolicy = 'strict-origin-when-cross-origin';
+      img.onload = () => resolve({ img, tainted: !useCors && !sameOrigin });
+      img.onerror = () => {
+        if (useCors && !sameOrigin) attempt(false);
+        else reject(new Error('Image load failed: ' + url));
+      };
+      img.src = url;
+    };
+    attempt(true);
+  });
+}
+
+function applyLoadedMap(s, grid, entry, precomputedPlacement = null) {
+  currentMapEntry = {
+    osmId: s.osm_id,
+    grid,
+    drawable: entry.drawable,
+    tainted: !!entry.tainted,
+    attribution: entry.attribution,
+    attribHref: entry.attribHref,
+    complete: !!entry.complete,
   };
-  frameLoadTimer = setTimeout(() => {
-    loading.classList.add('hidden');
-    sizeCanvas(arrCanvas);
-    if (arrowOn) drawArrow(s.azimuth_to_dome);
-  }, 7000);
-  frame.src = `https://www.govmap.gov.il/?c=${s.lon},${s.lat}&z=16&b=${govmapSat ? 2 : 0}`;
+  const satImg = imageCache.get(s.osm_id);
+  if (satImg) {
+    renderMapImage(s, satImg, currentMapEntry.drawable, precomputedPlacement);
+  }
+  syncDetailMapVisibility();
+}
+
+function requestDetailMapForCurrent() {
+  if (selectedIdx === null || detailDisplayMode !== 'canvas') return;
+  const s = filtered[selectedIdx];
+  const satImg = imageCache.get(s.osm_id);
+  const grid = satImg ? gridFor(satImg) : TILE_GRID;
+  ensureDetailMap(s, grid);
+}
+
+async function ensureDetailMap(s, grid = TILE_GRID, precomputedPlacement = null) {
+  const key = `${s.osm_id}:${grid}`;
+  if (currentMapEntry && currentMapEntry.osmId === s.osm_id && currentMapEntry.grid === grid && currentMapEntry.complete) {
+    const satImg = imageCache.get(s.osm_id);
+    if (satImg) renderMapImage(s, satImg, currentMapEntry.drawable, precomputedPlacement);
+    syncDetailMapVisibility();
+    return;
+  }
+  if (mapLoadingKey === key || mapFailedKey === key) return;
+
+  // Try direct pre-rendered companion map images (local _map or supabase_map_url).
+  // Never fall back to ESRI tiles: if no companion _map image exists, switch to
+  // dual synced GovMap iframes (b=0 streets/buildings over b=1 aerial orthophoto).
+  const directUrls = mapDirectUrls(s);
+  if (directUrls.length === 0) {
+    switchToGovmapForBlend(s, 'עובר ל-GovMap (b=0 על b=1) לסופראימפוז');
+    return;
+  }
+
+  const req = ++mapReq;
+  mapLoadingKey = key;
+
+  for (const item of directUrls) {
+    const cacheKey = 'url:' + item.url;
+    const hit = mapGridCache.get(cacheKey);
+    if (hit) {
+      if (req !== mapReq) return;
+      mapLoadingKey = null;
+      applyLoadedMap(s, grid, hit, precomputedPlacement);
+      setMapStatus('');
+      return;
+    }
+    if (req === mapReq && effectiveDetailMapOpacity() > 0) setMapStatus('טוען תמונת מפה שמורה…');
+    try {
+      const res = await loadImgWithCorsFallback(item.url);
+      const entry = {
+        drawable: res.img,
+        tainted: res.tainted,
+        attribution: item.attribution,
+        attribHref: item.attribHref,
+        complete: true,
+      };
+      lruSet(mapGridCache, cacheKey, entry, MAX_MAP_GRID_CACHE);
+      if (req !== mapReq) return;
+      mapLoadingKey = null;
+      applyLoadedMap(s, grid, entry, precomputedPlacement);
+      setMapStatus('');
+      return;
+    } catch {
+      if (req !== mapReq) return;
+    }
+  }
+
+  // No saved _map image loaded — switch to dual GovMap superimpose
+  if (req === mapReq) {
+    mapLoadingKey = null;
+    mapFailedKey  = key;
+    if (effectiveDetailMapOpacity() > 0) {
+      switchToGovmapForBlend(s, 'אין תמונת _map שמורה — עובר ל-GovMap (b=0 על b=1)');
+    }
+  }
+}
+
+// ── Dual synced GovMap iframes (b=0 map overlay over b=1 aerial base) ─────────
+function refreshGovmapStatus(s) {
+  if (detailDisplayMode !== 'govmap') return;
+  const alpha   = effectiveDetailMapOpacity();
+  const needSat = alpha < 1;
+  const needMap = alpha > 0;
+  const satWaiting = needSat && !govmapSatReady;
+  const mapWaiting = needMap && !govmapMapReady;
+
+  const primaryReady = (needSat && govmapSatReady) || (!needSat && govmapMapReady) || (needMap && govmapMapReady);
+  if (!primaryReady) {
+    const msg = (needSat && needMap)
+      ? 'טוען שכבות GovMap (b=1 + b=0)…'
+      : needMap ? 'טוען מפת GovMap (b=0)…'
+                : 'טוען תצלום אוויר GovMap (b=1)…';
+    setLoadingOverlay(true, msg);
+    return;
+  }
+
+  setLoadingOverlay(false);
+  syncGovmapFrameVisibility();
+  sizeCanvas(arrCanvas);
+  if (arrowOn && s) drawArrow(s.azimuth_to_dome);
+
+  if (mapWaiting) {
+    setMapStatus('טוען שכבת מפה GovMap (b=0)…');
+  } else if (satWaiting) {
+    setMapStatus('טוען תצלום אוויר GovMap (b=1)…');
+  } else {
+    setMapStatus('');
+  }
+}
+
+function startGovmapFrameLoad(which, url, req, s) {
+  const isSat  = which === 'sat';
+  const frameEl = isSat ? govmapSatFrame : govmapMapFrame;
+
+  if (isSat) {
+    clearTimeout(govmapSatTimer);
+    govmapSatUrl   = url;
+    govmapSatReady = false;
+  } else {
+    clearTimeout(govmapMapTimer);
+    govmapMapUrl   = url;
+    govmapMapReady = false;
+  }
+
+  const markReady = () => {
+    if (req !== govmapReq || detailDisplayMode !== 'govmap') return;
+    if (isSat) {
+      clearTimeout(govmapSatTimer);
+      govmapSatTimer = null;
+      govmapSatReady = true;
+    } else {
+      clearTimeout(govmapMapTimer);
+      govmapMapTimer = null;
+      govmapMapReady = true;
+    }
+    refreshGovmapStatus(s);
+  };
+
+  frameEl.onload = markReady;
+  const timer = setTimeout(markReady, GOVMAP_LOAD_TIMEOUT_MS);
+  if (isSat) govmapSatTimer = timer;
+  else       govmapMapTimer = timer;
+
+  frameEl.src = url;
+}
+
+function syncGovmapFrames(s, { forceReload = false } = {}) {
+  if (detailDisplayMode !== 'govmap' || !s) return;
+  // Wait if initial panel-expand defer is still pending for this synagogue
+  if (govmapPendingSyn && govmapPendingSyn.osm_id === s.osm_id && !forceReload) return;
+
+  const alpha   = effectiveDetailMapOpacity();
+  const needSat = alpha < 1;
+  const needMap = alpha > 0;
+  const wantSatUrl = govmapEmbedUrl(s, GOVMAP_BG_SAT, govmapZoom);
+  const wantMapUrl = govmapEmbedUrl(s, GOVMAP_BG_MAP, govmapZoom);
+
+  // If the target location/zoom changed or forced reload, bump request guard & clear stale layer
+  const satChanged = wantSatUrl !== govmapSatUrl;
+  const mapChanged = wantMapUrl !== govmapMapUrl;
+  if (forceReload || (needSat && satChanged) || (needMap && mapChanged)) {
+    if (forceReload || (govmapSatUrl && satChanged) || (govmapMapUrl && mapChanged)) {
+      ++govmapReq;
+      clearGovmapTimers();
+      if (forceReload || satChanged) {
+        govmapSatFrame.onload = null;
+        govmapSatFrame.style.visibility = 'hidden';
+        govmapSatReady = false;
+        if (!needSat && govmapSatUrl) {
+          govmapSatFrame.src = 'about:blank';
+          govmapSatUrl = '';
+        }
+      }
+      if (forceReload || mapChanged) {
+        govmapMapFrame.onload = null;
+        govmapMapFrame.style.visibility = 'hidden';
+        govmapMapFrame.style.opacity = '0';
+        govmapMapReady = false;
+        if (!needMap && govmapMapUrl) {
+          govmapMapFrame.src = 'about:blank';
+          govmapMapUrl = '';
+        }
+      }
+    }
+  }
+
+  const req = govmapReq;
+  if (needSat && (forceReload || wantSatUrl !== govmapSatUrl)) {
+    startGovmapFrameLoad('sat', wantSatUrl, req, s);
+  }
+  if (needMap && (forceReload || wantMapUrl !== govmapMapUrl)) {
+    startGovmapFrameLoad('map', wantMapUrl, req, s);
+  }
+
+  syncGovmapFrameVisibility();
+  refreshGovmapStatus(s);
+}
+
+function flushPendingGovmapLoad() {
+  if (!govmapPendingSyn || detailDisplayMode !== 'govmap') return;
+  const s = govmapPendingSyn;
+  govmapPendingSyn = null;
+  clearTimeout(govmapInitTimer);
+  govmapInitTimer = null;
+  syncGovmapFrames(s, { forceReload: true });
+}
+
+function loadGovmapDual(s, { showSpinner = true, notice = '' } = {}) {
+  anchor = null; // GovMap centers both b=1 and b=0 directly on the synagogue's ITM (x, y)
+  ++govmapReq;
+  clearGovmapTimers();
+  govmapPendingSyn = null;
+  govmapSatFrame.onload = null;
+  govmapMapFrame.onload = null;
+  const alpha   = effectiveDetailMapOpacity();
+  const needSat = alpha < 1;
+  const needMap = alpha > 0;
+  const wrap    = document.querySelector('.govmap-wrap');
+  const defer   = !!(wrap && wrap.clientWidth < 50);
+
+  govmapSatFrame.style.visibility = 'hidden';
+  govmapMapFrame.style.visibility = 'hidden';
+  govmapMapFrame.style.opacity    = '0';
+  if (govmapSatUrl && (defer || !needSat)) govmapSatFrame.src = 'about:blank';
+  if (govmapMapUrl && (defer || !needMap)) govmapMapFrame.src = 'about:blank';
+  govmapSatReady = false;
+  govmapMapReady = false;
+  govmapSatUrl   = '';
+  govmapMapUrl   = '';
+
+  updateGovmapZoomUi();
+  updateGovmapPortalLink(s);
+  sizeCanvas(arrCanvas);
+  if (arrowOn) drawArrow(s.azimuth_to_dome);
+
+  if (showSpinner) {
+    const msg = (needSat && needMap)
+      ? 'טוען שכבות GovMap (b=1 + b=0)…'
+      : needMap ? 'טוען מפת GovMap (b=0)…'
+                : 'טוען תצלום אוויר GovMap (b=1)…';
+    setLoadingOverlay(true, msg);
+  }
+  if (notice) setMapStatus(notice, { autoHideMs: 2800 });
+
+  // Wait until #detail finishes expanding from width 0 so both iframes initialize
+  // with the exact same viewport dimensions (prevents sub-pixel/center drift).
+  if (defer) {
+    govmapPendingSyn = s;
+    const req = govmapReq;
+    govmapInitTimer = setTimeout(() => {
+      if (req !== govmapReq) return;
+      flushPendingGovmapLoad();
+    }, 280);
+    return;
+  }
+
+  syncGovmapFrames(s, { forceReload: true });
 }
 
 // ── Canvas helpers ────────────────────────────────────────────────────────────
@@ -969,8 +2026,8 @@ function drawArrow(azimuth) {
   if (!arrowOn) return;
 
   const W = arrCanvas.width, H = arrCanvas.height;
-  // Origin of the arrow = the synagogue's real pixel (or the panel centre when
-  // the govmap iframe is showing, where we cannot know where the building is).
+  // Origin of the arrow = the synagogue's real pixel in saved-image canvas mode,
+  // or the exact panel centre in GovMap mode (both b=1 & b=0 centre on ITM x,y).
   const cx = anchor ? anchor.x : W / 2;
   const cy = anchor ? anchor.y : H / 2;
   const angle = (azimuth || 0) * Math.PI / 180;
@@ -1016,12 +2073,17 @@ function drawArrow(azimuth) {
 
 function redrawArrow() {
   if (selectedIdx === null) return;
-  const s   = filtered[selectedIdx];
-  const src = imageSource(s);
-  if (src.type === 'canvas') {
-    // Re-draw from the cached bitmap so the image is re-centred for the new size
+  const s = filtered[selectedIdx];
+  if (detailDisplayMode === 'canvas') {
+    // Re-draw from cached bitmaps so satellite & map stay aligned on resize / re-centre
     const img = imageCache.get(s.osm_id);
-    if (img) renderImage(s, img);
+    if (img) {
+      const p = renderImage(s, img);
+      if (currentMapEntry && currentMapEntry.osmId === s.osm_id && currentMapEntry.drawable) {
+        renderMapImage(s, img, currentMapEntry.drawable, p);
+      }
+      syncDetailMapVisibility();
+    }
   }
   sizeCanvas(arrCanvas);
   drawArrow(s.azimuth_to_dome);
@@ -1041,23 +2103,34 @@ document.querySelectorAll('.layer-btn').forEach(btn => {
   });
 });
 
-['btn-osm-edit', 'btn-osm-view'].forEach(id => {
+document.getElementById('main-map-opacity').addEventListener('input', e => {
+  mainMapOpacity = Math.max(0, Math.min(100, Math.round(Number(e.target.value) || 0)));
+  document.getElementById('main-map-opacity-val').textContent = mainMapOpacity + '%';
+  if (activeMainLayer === 'blend') {
+    osmTile.setOpacity(mainMapOpacity / 100);
+  }
+});
+
+document.querySelectorAll('.seg-btn[data-detail-mode]').forEach(btn => {
+  btn.addEventListener('click', () => setDetailLayerMode(btn.dataset.detailMode));
+});
+
+document.querySelectorAll('.seg-btn[data-detail-src]').forEach(btn => {
+  btn.addEventListener('click', () => setDetailSource(btn.dataset.detailSrc));
+});
+
+document.getElementById('detail-map-opacity').addEventListener('input', e => {
+  setDetailMapOpacity(e.target.value);
+});
+
+document.getElementById('govmap-zoom-in').addEventListener('click', () => setGovmapZoom(govmapZoom + 1));
+document.getElementById('govmap-zoom-out').addEventListener('click', () => setGovmapZoom(govmapZoom - 1));
+
+['btn-osm-edit', 'btn-osm-view', 'btn-govmap-open'].forEach(id => {
   document.getElementById(id).addEventListener('click', e => {
     if (selectedIdx === null) e.preventDefault();
   });
 });
-
-// govmap background toggle — only relevant when showing iframe
-document.getElementById('layer-toggle').addEventListener('change', e => {
-  govmapSat = e.target.checked;
-  if (selectedIdx !== null) {
-    const s = filtered[selectedIdx];
-    if (imageSource(s).type === 'iframe') loadGovmapIframe(s);
-  }
-});
-
-// Hide layer toggle when not in iframe mode (will re-show on first iframe load)
-document.getElementById('layer-toggle-label').style.display = 'none';
 
 document.getElementById('search-input').addEventListener('input', e => {
   searchQuery = e.target.value.trim(); applyFilters();
@@ -1079,10 +2152,26 @@ document.getElementById('arrow-width').addEventListener('input',   e => { arrowW
 
 document.getElementById('detail-close').addEventListener('click', () => {
   document.getElementById('detail').classList.remove('visible');
-  selectedIdx = null;
+  ++imageReq;
+  ++mapReq;
+  resetGovmapFrames({ unload: true });
+  setLoadingOverlay(false);
+  selectedIdx     = null;
+  currentMapEntry = null;
+  mapLoadingKey   = null;
+  mapFailedKey    = null;
+  setMapStatus('');
   document.getElementById('btn-osm-edit').href = '#';
   document.getElementById('btn-osm-view').href = '#';
+  document.getElementById('btn-govmap-open').href = '#';
   document.querySelectorAll('.list-item').forEach(el => el.classList.remove('selected'));
+});
+
+document.getElementById('detail').addEventListener('transitionend', e => {
+  if (e.propertyName === 'width' && selectedIdx !== null) {
+    flushPendingGovmapLoad();
+    redrawArrow();
+  }
 });
 
 document.getElementById('btn-prev').addEventListener('click', () => { if (selectedIdx > 0) select(selectedIdx - 1); });
@@ -1092,19 +2181,33 @@ document.getElementById('toggle-sidebar-btn').addEventListener('click', () => {
   document.getElementById('sidebar').classList.toggle('collapsed');
 });
 
-// Download — only works in local mode (canvas pixels accessible)
+// Download composited canvas (satellite + optional map blend + optional direction arrow)
 document.getElementById('btn-download').addEventListener('click', () => {
-  if (!IS_LOCAL || selectedIdx === null) return;
+  if (selectedIdx === null || detailDisplayMode !== 'canvas') return;
+  if (!imgCanvas.width || !imgCanvas.height) return;
   const out = document.createElement('canvas');
   out.width = imgCanvas.width; out.height = imgCanvas.height;
   const ctx = out.getContext('2d');
   ctx.drawImage(imgCanvas, 0, 0);
+  const alpha = effectiveDetailMapOpacity();
+  if (alpha > 0 && currentMapEntry && currentMapEntry.drawable) {
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.drawImage(mapCanvas, 0, 0);
+    ctx.restore();
+  }
   if (arrowOn) ctx.drawImage(arrCanvas, 0, 0);
-  const s = filtered[selectedIdx];
-  const a = document.createElement('a');
-  a.download = `${s.osm_id}_${(s.name||'synagogue').slice(0,20)}.png`;
-  a.href = out.toDataURL('image/png');
-  a.click();
+  try {
+    const dataUrl = out.toDataURL('image/png');
+    const s = filtered[selectedIdx];
+    const suffix = alpha >= 1 ? '_map' : alpha > 0 ? `_blend${Math.round(alpha * 100)}` : '';
+    const a = document.createElement('a');
+    a.download = `${s.osm_id}_${(s.name || 'synagogue').slice(0, 20)}${suffix}.png`;
+    a.href = dataUrl;
+    a.click();
+  } catch {
+    setMapStatus('לא ניתן לייצא תמונה (מגבלת CORS של שרת התמונות)', { error: true, autoHideMs: 4000 });
+  }
 });
 
 window.addEventListener('resize', redrawArrow);

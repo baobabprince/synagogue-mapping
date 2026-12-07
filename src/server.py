@@ -50,9 +50,15 @@ class Handler(BaseHTTPRequestHandler):
         elif path.startswith("/img/"):
             # Strip /img/ prefix — the rest is the relative path from IMAGES_ROOT
             rel = path[5:]  # e.g. "synagogue_images/folder_3/268161833_unnamed.png"
-            full = IMAGES_ROOT / rel
-            if full.exists() and full.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp"):
-                self._serve_file(full, "image/png")
+            root = IMAGES_ROOT.resolve()
+            full = (IMAGES_ROOT / rel).resolve()
+            if (
+                full.is_relative_to(root)
+                and full.is_file()
+                and full.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp")
+            ):
+                mime = mimetypes.guess_type(str(full))[0] or "image/png"
+                self._serve_file(full, mime)
             else:
                 self._send(404, "text/plain", b"Image not found")
 
