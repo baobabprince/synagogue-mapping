@@ -735,7 +735,7 @@
       <h2>חיפוש וסינון</h2>
       <div class="search-box">
         <span class="ico">🔍</span>
-        <input type="text" id="search-input" placeholder="שם, עיר, כתובת…" autocomplete="off">
+        <input type="text" id="search-input" placeholder="שם, עיר, כתובת, מספר OSM…" autocomplete="off">
       </div>
     </div>
     <div class="filters">
@@ -918,8 +918,12 @@ function applyFilters() {
     if (activeFilter === 'completed' && s.status !== 'completed') return false;
     if (activeFilter === 'failed'    && s.status !== 'failed')    return false;
     if (searchQuery) {
-      const q = searchQuery;
-      if (!s.name.includes(q) && !(s.city||'').includes(q) && !(s.address||'').includes(q)) return false;
+      const q  = searchQuery;
+      const ql = q.toLowerCase();
+      if (!(s.name || '').toLowerCase().includes(ql) &&
+          !(s.city || '').toLowerCase().includes(ql) &&
+          !(s.address || '').toLowerCase().includes(ql) &&
+          !String(s.osm_id || '').includes(q)) return false;
     }
     return true;
   });
