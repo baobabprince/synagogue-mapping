@@ -26,12 +26,15 @@ BOUNDING_BOX  = "29.45,34.2,33.35,35.9"
 TILE_ZOOM = 17
 TILE_GRID = 3
 
-# Verified live GovMap embed settings (identical scales for b=0 and b=1).
-GOVMAP_BG_MAP       = 0    # רחובות ומבנים (streets & buildings)
-GOVMAP_BG_SAT       = 1    # תצלום אוויר (aerial orthophoto)
-GOVMAP_MIN_ZOOM     = 8    # 1:15,000
-GOVMAP_MAX_ZOOM     = 13   # 1:500
-GOVMAP_DEFAULT_ZOOM = 11   # 1:2,000 (~220 m across)
+# Verified live GovMap embed settings (identical scales for b=0, b=1, b=3, b=40).
+GOVMAP_BG_MAP        = 0    # רחובות ומבנים (streets & buildings)
+GOVMAP_BG_SAT        = 1    # תצלום אוויר (aerial orthophoto)
+GOVMAP_BG_CIR        = 3    # תצלום אוויר CIR (color infrared)
+GOVMAP_BG_SEBE       = 40   # תצלום אוויר sebe
+GOVMAP_SAT_FALLBACKS = (GOVMAP_BG_CIR, GOVMAP_BG_SEBE)
+GOVMAP_MIN_ZOOM      = 8    # 1:15,000
+GOVMAP_MAX_ZOOM      = 13   # 1:500
+GOVMAP_DEFAULT_ZOOM  = 11   # 1:2,000 (~220 m across)
 
 
 # ── Geo helpers ───────────────────────────────────────────────────────────────
@@ -184,10 +187,14 @@ def govmap_embed_url(
     background: int = GOVMAP_BG_SAT,
     zoom: int = GOVMAP_DEFAULT_ZOOM,
 ) -> str:
-    """Return the minimal GovMap embed URL centred on (lat, lon) in ITM."""
-    x, y = wgs84_to_itm(lat, lon)
+    """
+    Return the public GovMap URL centred on (lat, lon).
+
+    Uses the regular site (``/?c=lon,lat``, WGS84) that ordinary visitors get.
+    The ``/map.html?c=X,Y`` embed endpoint answers HTTP 403, so it is not used.
+    """
     z = max(GOVMAP_MIN_ZOOM, min(GOVMAP_MAX_ZOOM, int(round(zoom))))
-    return f"https://www.govmap.gov.il/map.html?c={x:.2f},{y:.2f}&z={z}&b={int(background)}"
+    return f"https://www.govmap.gov.il/?c={lon:.6f},{lat:.6f}&z={z}&b={int(background)}"
 
 
 def osm_edit_url(osm_id: str, lat: float, lon: float, osm_type: str | None = None, zoom: int = 19) -> str:
@@ -236,40 +243,18 @@ def image_paths_for(osm_id: str, name: str) -> tuple[str, str]:
     return sat_path, map_path
 
 
-# ── Data initialization ───────────────────────────────────────────────────────
-def initialize_dataframe() -> pd.DataFrame:
-    """
-    Load the tracking CSV if it exists, or fetch synagogue data from Overpass API
-    and create a new one.
-    """
-    os.makedirs(os.path.dirname(OUTPUT_CSV), exist_ok=True)
+def build_overpass_query() -> str:
+    """Jewish places of worship AND buildings tagged building=synagogue."""
+    parts = []
+    for t in ("node", "way", "relation"):
+        parts.append(f'{t}["amenity"="place_of_worship"]["religion"="jewish"]({BOUNDING_BOX});')
+        parts.append(f'{t}["building"="synagogue"]({BOUNDING_BOX});')
+    return "[out:json][timeout:300];(" + "".join(parts) + ");out center;"
 
-    if os.path.exists(OUTPUT_CSV):
-        print(f"Loading existing CSV: {OUTPUT_CSV}")
-        df = pd.read_csv(OUTPUT_CSV, dtype={"osm_id": str})
 
-        # Backfill any columns added in later versions
-        for col in ("osm_type", "last_captured_date", "error_message", "image_path",
-                    "image_source", "status", "name", "city", "address"):
-            if col in df.columns:
-                df[col] = df[col].astype(object)
-
-        if "distance_to_dome_km" not in df.columns:
-            df["distance_to_dome_km"] = df.apply(
-                lambda r: calculate_distance(r["lat"], r["lon"], *TARGET_COORDS), axis=1
-            )
-        return df
-
-    print("Downloading synagogue data from Overpass API…")
-    query = f"""
-    [out:json][timeout:300];
-    (
-      node["amenity"="place_of_worship"]["religion"="jewish"]({BOUNDING_BOX});
-      way["amenity"="place_of_worship"]["religion"="jewish"]({BOUNDING_BOX});
-      relation["amenity"="place_of_worship"]["religion"="jewish"]({BOUNDING_BOX});
-    );
-    out center;
-    """
+def fetch_overpass_df() -> pd.DataFrame:
+    """Fetch all synagogues / synagogue buildings from Overpass as a fresh DataFrame."""
+    query = build_overpass_query()
     headers = {"User-Agent": "SynagogueViewer/2.0"}
 
     response = None
@@ -305,6 +290,7 @@ def initialize_dataframe() -> pd.DataFrame:
             continue
 
         name    = tags.get("name", tags.get("name:he", "ללא שם"))
+        is_wor  = tags.get("amenity") == "place_of_worship" and tags.get("religion") == "jewish"
         city    = tags.get("addr:city", tags.get("is_in:city", ""))
         street  = tags.get("addr:street", "")
         house   = tags.get("addr:housenumber", "")
@@ -313,6 +299,7 @@ def initialize_dataframe() -> pd.DataFrame:
         rows.append({
             "osm_id":              str(elem["id"]),
             "osm_type":            elem["type"],
+            "category":            "synagogue" if is_wor else "synagogue_building",
             "name":                name,
             "lat":                 lat,
             "lon":                 lon,
@@ -326,7 +313,35 @@ def initialize_dataframe() -> pd.DataFrame:
             "image_path":          "",
         })
 
-    df = pd.DataFrame(rows)
+    return pd.DataFrame(rows).drop_duplicates(subset="osm_id").reset_index(drop=True)
+
+
+# ── Data initialization ───────────────────────────────────────────────────────
+def initialize_dataframe() -> pd.DataFrame:
+    """
+    Load the tracking CSV if it exists, or fetch synagogue data from Overpass API
+    and create a new one.
+    """
+    os.makedirs(os.path.dirname(OUTPUT_CSV), exist_ok=True)
+
+    if os.path.exists(OUTPUT_CSV):
+        print(f"Loading existing CSV: {OUTPUT_CSV}")
+        df = pd.read_csv(OUTPUT_CSV, dtype={"osm_id": str})
+
+        # Backfill any columns added in later versions
+        for col in ("osm_type", "last_captured_date", "error_message", "image_path",
+                    "image_source", "status", "name", "city", "address"):
+            if col in df.columns:
+                df[col] = df[col].astype(object)
+
+        if "distance_to_dome_km" not in df.columns:
+            df["distance_to_dome_km"] = df.apply(
+                lambda r: calculate_distance(r["lat"], r["lon"], *TARGET_COORDS), axis=1
+            )
+        return df
+
+    print("Downloading synagogue data from Overpass API…")
+    df = fetch_overpass_df()
     df.to_csv(OUTPUT_CSV, index=False, encoding="utf-8-sig")
     print(f"CSV created: {OUTPUT_CSV}")
     return df

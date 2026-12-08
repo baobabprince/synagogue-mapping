@@ -44,6 +44,7 @@ from io import BytesIO
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pandas as pd
 from PIL import Image, ImageStat
 from tqdm import tqdm
@@ -54,6 +55,7 @@ from utils import (
     GOVMAP_DEFAULT_ZOOM,
     GOVMAP_MAX_ZOOM,
     GOVMAP_MIN_ZOOM,
+    GOVMAP_SAT_FALLBACKS,
     OUTPUT_CSV,
     TARGET_COORDS,
     calculate_bearing,
@@ -77,7 +79,10 @@ RECYCLE_PAGE_EVERY   = 50       # recreate worker Page periodically to curb memo
 MIN_IMAGE_BYTES      = 5_000    # reject suspiciously small PNGs (blank / error page)
 MIN_CHANNEL_STDDEV   = 1.5      # reject completely flat white/grey/black frames
 MIN_CHANNEL_SPAN     = 6        # reject frames where max(hi - lo) across RGB < 6
+MIN_LAPLACIAN_VAR    = 50.0     # reject blurry / upscaled low-res aerial frames
 SAVE_BOTH            = True     # capture b=1 (aerial) AND b=0 (streets/buildings)
+
+VIEWPORT_SLACK       = 320      # extra window px so the centred clip avoids the header
 
 GOVMAP_ERROR_MARKERS = (
     "לא קיימת גישה או שסביבת העבודה אינה זמינה",
@@ -85,6 +90,27 @@ GOVMAP_ERROR_MARKERS = (
 )
 
 TILE_RESOURCE_TYPES = {"image", "fetch", "xhr"}
+
+# Hide every piece of page chrome (search bar, zoom buttons, scale bar, logo …) so the
+# screenshot is the bare map, centred on the synagogue.
+HIDE_UI_JS = """
+() => {
+  const vp = document.querySelector('.ol-viewport');
+  if (!vp) return false;
+  if (!document.getElementById('__hide_ui')) {
+    const st = document.createElement('style');
+    st.id = '__hide_ui';
+    st.textContent = `
+      body * { visibility: hidden !important; }
+      .ol-viewport, .ol-viewport .ol-layers, .ol-viewport .ol-layer,
+      .ol-viewport canvas { visibility: visible !important; }
+      .ol-overlaycontainer, .ol-overlaycontainer *, .ol-overlaycontainer-stopevent,
+      .ol-control, .ol-control * { visibility: hidden !important; }`;
+    document.head.appendChild(st);
+  }
+  return true;
+}
+"""
 
 logging.basicConfig(
     filename="downloader.log",
@@ -112,8 +138,15 @@ class CaptureConfig:
     recycle_every: int = RECYCLE_PAGE_EVERY
 
     @property
-    def viewport_size(self) -> int:
+    def clip_size(self) -> int:
+        """Side of the square cut out of the map (centred on the synagogue)."""
         return self.size + 2 * self.crop_margin
+
+    @property
+    def viewport_size(self) -> int:
+        # GovMap overlays a ~80 px header on the (full-window) map; a window larger than the
+        # clip by this slack keeps the centred clip clear of it.
+        return self.clip_size + VIEWPORT_SLACK
 
 
 # ── Playwright import helper ──────────────────────────────────────────────────
@@ -133,12 +166,18 @@ def load_async_playwright():
 
 
 # ── Image processing & validation ─────────────────────────────────────────────
-def process_and_validate_png(raw_png: bytes, size: int, crop_margin: int = 0) -> bytes:
+def process_and_validate_png(
+    raw_png: bytes,
+    size: int,
+    crop_margin: int = 0,
+    check_sharpness: bool = False,
+) -> bytes:
     """
     Validate a captured GovMap screenshot, crop symmetrically if ``crop_margin > 0``,
     resize if needed to ``(size, size)``, and return normalized RGB PNG bytes.
 
-    Raises ``ValueError`` if the screenshot is too small or looks blank/flat.
+    Raises ``ValueError`` if the screenshot is too small, looks blank/flat, or
+    (when ``check_sharpness=True``) is too blurry / low-resolution.
     """
     if not raw_png or len(raw_png) < MIN_IMAGE_BYTES:
         raise ValueError(f"Captured PNG too small ({len(raw_png) if raw_png else 0} bytes)")
@@ -168,6 +207,26 @@ def process_and_validate_png(raw_png: bytes, size: int, crop_margin: int = 0) ->
         raise ValueError(
             f"Captured image appears blank/flat (stddev={max_std:.2f}, span={max_span})"
         )
+
+    # Reject frames where GovMap's white header leaked into the clip (solid white top rows)
+    top = ImageStat.Stat(img.crop((0, 0, img.width, 3)))
+    if min(top.mean) > 250 and max(top.stddev) < 1.0:
+        raise ValueError("Captured image has a solid white band at the top (GovMap header leaked in)")
+
+    if check_sharpness:
+        gray = np.asarray(img.convert("L"), dtype=np.float32)
+        lap = (
+            gray[1:-1, 1:-1] * 4
+            - gray[:-2, 1:-1]
+            - gray[2:, 1:-1]
+            - gray[1:-1, :-2]
+            - gray[1:-1, 2:]
+        )
+        lap_var = float(lap.var())
+        if lap_var < MIN_LAPLACIAN_VAR:
+            raise ValueError(
+                f"Captured aerial image is too blurry/low-quality (lap_var={lap_var:.2f} < {MIN_LAPLACIAN_VAR})"
+            )
 
     out = BytesIO()
     img.save(out, format="PNG")
@@ -321,6 +380,7 @@ async def capture_govmap_layer(
     url: str,
     cfg: CaptureConfig,
     extra_settle_ms: int = 0,
+    check_sharpness: bool = False,
 ) -> bytes:
     """
     Navigate ``page`` to a GovMap embed URL, wait for the map canvas and tiles
@@ -380,8 +440,27 @@ async def capture_govmap_layer(
             if marker in body_text:
                 raise RuntimeError(f"GovMap error page detected: {marker}")
 
-        raw_png = await page.screenshot(type="png", full_page=False, timeout=cfg.timeout_ms)
-        return process_and_validate_png(raw_png, size=cfg.size, crop_margin=cfg.crop_margin)
+        if not await page.evaluate(HIDE_UI_JS):
+            raise RuntimeError("GovMap map viewport (.ol-viewport) not found")
+        await page.wait_for_timeout(150)
+
+        # The synagogue is at the exact centre of the OpenLayers viewport.
+        box = await page.evaluate(
+            """() => { const r = document.querySelector('.ol-viewport').getBoundingClientRect();
+                       return [r.x + r.width / 2, r.y + r.height / 2]; }"""
+        )
+        half = cfg.clip_size / 2
+        raw_png = await page.screenshot(
+            type="png", full_page=False, timeout=cfg.timeout_ms,
+            clip={"x": round(box[0] - half), "y": round(box[1] - half),
+                  "width": cfg.clip_size, "height": cfg.clip_size},
+        )
+        return process_and_validate_png(
+            raw_png,
+            size=cfg.size,
+            crop_margin=cfg.crop_margin,
+            check_sharpness=check_sharpness,
+        )
     finally:
         for ev, fn in (("request", on_request), ("requestfinished", on_done), ("requestfailed", on_done)):
             try:
@@ -398,6 +477,49 @@ async def _new_worker_page(context: Any, cfg: CaptureConfig) -> Any:
     return page
 
 
+async def _capture_aerial_with_fallback(
+    context: Any,
+    page_holder: list[Any],
+    lat: float,
+    lon: float,
+    osm_id: str,
+    cfg: CaptureConfig,
+    extra_settle: int,
+) -> tuple[bytes, int]:
+    """
+    Capture aerial imagery for ``(lat, lon)``, trying ``b=1`` (orthophoto) first
+    and falling back to ``b=3`` (CIR) and ``b=40`` (sebe) on failure or low quality.
+    """
+    backgrounds = (GOVMAP_BG_SAT, *GOVMAP_SAT_FALLBACKS)
+    last_exc: Exception | None = None
+    for bg in backgrounds:
+        url = govmap_embed_url(lat, lon, background=bg, zoom=cfg.zoom)
+        try:
+            if page_holder[0] is None:
+                page_holder[0] = await _new_worker_page(context, cfg)
+            png = await capture_govmap_layer(
+                page_holder[0],
+                url,
+                cfg,
+                extra_settle_ms=extra_settle,
+                check_sharpness=True,
+            )
+            if bg != GOVMAP_BG_SAT:
+                logging.info(f"Captured {osm_id} using fallback background b={bg}")
+            return png, bg
+        except Exception as exc:
+            last_exc = exc
+            logging.warning(f"Aerial b={bg} failed for {osm_id}: {exc}")
+            if page_holder[0] is not None:
+                try:
+                    await page_holder[0].close()
+                except Exception:
+                    pass
+                page_holder[0] = None
+    assert last_exc is not None
+    raise last_exc
+
+
 async def download_synagogue_pair(
     context: Any,
     page_holder: list[Any],
@@ -405,8 +527,8 @@ async def download_synagogue_pair(
     cfg: CaptureConfig,
 ) -> dict[str, Any]:
     """
-    Capture the GovMap ``b=1`` (aerial) and ``b=0`` (streets/buildings) PNG pair
-    for one synagogue, with retries, page recovery, and atomic writes.
+    Capture the GovMap aerial (``b=1``, with fallback to ``b=3`` CIR / ``b=40`` sebe)
+    and ``b=0`` (streets/buildings) PNG pair for one synagogue.
     """
     osm_id = str(row["osm_id"])
     name   = str(row.get("name", "ללא שם") or "ללא שם")
@@ -414,26 +536,27 @@ async def download_synagogue_pair(
     lon    = float(row["lon"])
 
     sat_path, map_path = image_paths_for(osm_id, name)
-    sat_url = govmap_embed_url(lat, lon, background=GOVMAP_BG_SAT, zoom=cfg.zoom)
     map_url = govmap_embed_url(lat, lon, background=GOVMAP_BG_MAP, zoom=cfg.zoom)
 
     last_err: Exception | None = None
     for attempt in range(max(1, cfg.retries)):
         try:
-            if page_holder[0] is None:
-                page_holder[0] = await _new_worker_page(context, cfg)
-            page = page_holder[0]
             extra_settle = attempt * 600
-
-            sat_png = await capture_govmap_layer(page, sat_url, cfg, extra_settle_ms=extra_settle)
+            sat_png, used_bg = await _capture_aerial_with_fallback(
+                context, page_holder, lat, lon, osm_id, cfg, extra_settle
+            )
 
             map_png: bytes | None = None
             if cfg.save_both:
                 if cfg.delay_sec > 0:
                     await asyncio.sleep(min(cfg.delay_sec, 0.5))
-                map_png = await capture_govmap_layer(page, map_url, cfg, extra_settle_ms=extra_settle)
+                if page_holder[0] is None:
+                    page_holder[0] = await _new_worker_page(context, cfg)
+                map_png = await capture_govmap_layer(
+                    page_holder[0], map_url, cfg, extra_settle_ms=extra_settle
+                )
                 if map_png == sat_png:
-                    raise ValueError("Captured b=1 and b=0 screenshots are byte-identical (possible error page)")
+                    raise ValueError(f"Captured b={used_bg} and b=0 screenshots are byte-identical (possible error page)")
 
             # Write both only after both succeeded and passed validation
             write_bytes_atomic(sat_path, sat_png)

@@ -84,14 +84,19 @@ def public_url(storage_key: str) -> str:
     return f"{SUPABASE_URL}/storage/v1/object/public/{BUCKET}/{storage_key}"
 
 # ── Main ──────────────────────────────────────────────────────────────────────
-async def main(overwrite: bool = False):
+async def main(overwrite: bool = False, osm_ids: list[str] | None = None):
     if not SUPABASE_KEY:
         print("ERROR: set SUPABASE_KEY environment variable", file=sys.stderr)
         sys.exit(1)
 
     df = pd.read_csv(CSV_PATH, dtype={"osm_id": str})
     completed = df[df["status"] == "completed"].copy()
-    print(f"Completed images in CSV: {len(completed)}")
+    if osm_ids:
+        target_ids = {str(x) for x in osm_ids}
+        completed = completed[completed["osm_id"].isin(target_ids)].copy()
+        print(f"Completed images in CSV matching --osm-id: {len(completed)}")
+    else:
+        print(f"Completed images in CSV: {len(completed)}")
 
     source_by_id = {}
     if "image_source" in completed.columns:
@@ -237,8 +242,14 @@ def cli():
         action="store_true",
         help="Re-upload and overwrite existing keys in Supabase Storage (e.g. replacing ESRI images with GovMap)",
     )
+    parser.add_argument(
+        "--osm-id",
+        action="append",
+        default=None,
+        help="Upload only specific osm_id (can be passed multiple times)",
+    )
     args = parser.parse_args()
-    asyncio.run(main(overwrite=args.overwrite))
+    asyncio.run(main(overwrite=args.overwrite, osm_ids=args.osm_id))
 
 
 if __name__ == "__main__":

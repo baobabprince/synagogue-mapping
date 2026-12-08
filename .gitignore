@@ -41,6 +41,7 @@ data/synagogues_israel_tracking.csv
 images/synagogue_images/
 temp/
 .streamlit/
+SUPABASE_KEY
 
 # Keep directory structure
 !data/.gitkeep
