@@ -677,8 +677,8 @@
           <button type="button" class="seg-btn" data-detail-mode="map" aria-pressed="false" title="מפת רחובות ומבנים בלבד (100% מפה)">🗺 מפה</button>
         </div>
         <div class="seg-group" id="detail-src-group" role="group" aria-label="מקור תצוגה">
-          <button type="button" class="seg-btn active" data-detail-src="govmap" aria-pressed="true" title="זוג מפות GovMap מוטמעות ומסונכרנות (b=0 על b=1, רשת ישראל ITM)">GovMap</button>
-          <button type="button" class="seg-btn" data-detail-src="canvas" aria-pressed="false" title="תמונה שמורה (מקומית / Supabase) עם אפשרות מירכוז והורדת PNG">תמונה</button>
+          <button type="button" class="seg-btn" data-detail-src="govmap" aria-pressed="false" title="זוג מפות GovMap מוטמעות ומסונכרנות (b=0 על b=1, רשת ישראל ITM)">GovMap</button>
+          <button type="button" class="seg-btn active" data-detail-src="canvas" aria-pressed="true" title="תמונה שמורה (מקומית / Supabase) עם אפשרות מירכוז והורדת PNG">תמונה</button>
         </div>
       </div>
       <label class="opacity-ctrl" title="שינוי רמת השקיפות של המפה ביחס לתצלום האוויר (0% לוויין בלבד, 100% מפה בלבד)">
@@ -788,8 +788,8 @@ let mainMapOpacity  = 50; // 0–100 (%) for main map OSM blend mode
 let detailLayerMode   = 'sat';    // 'sat' | 'blend' | 'map'
 let detailMapOpacity  = 0;        // 0–100 (%) active map opacity in detail panel
 let lastBlendOpacity  = 50;       // remembered 1–99 (%) opacity when clicking "שילוב"
-let detailSourcePref  = 'govmap'; // 'govmap' (dual synced b=0 over b=1) | 'canvas' (saved image)
-let detailDisplayMode = 'govmap'; // active display mode: 'govmap' | 'canvas'
+let detailSourcePref  = 'canvas'; // 'canvas' (saved image) | 'govmap' (dual synced b=0 over b=1)
+let detailDisplayMode = 'canvas'; // active display mode: 'canvas' | 'govmap'
 let govmapZoom        = GOVMAP_DEFAULT_ZOOM;
 
 // ── Map setup ─────────────────────────────────────────────────────────────────
