@@ -390,6 +390,7 @@
 
   /* Canvas layers: satellite (5) → superimposed map (6) → direction arrow (10) */
   .govmap-wrap canvas#arrow-canvas,
+  .govmap-wrap canvas#measure-canvas,
   .govmap-wrap canvas#map-canvas,
   .govmap-wrap canvas#img-canvas {
     position: absolute;
@@ -401,6 +402,15 @@
   .govmap-wrap canvas#arrow-canvas {
     pointer-events: none;
     z-index: 10;
+  }
+  .govmap-wrap canvas#measure-canvas {
+    pointer-events: none;
+    z-index: 11;
+  }
+  .govmap-wrap canvas#measure-canvas.measuring {
+    pointer-events: auto;
+    cursor: crosshair;
+    touch-action: none;
   }
   .govmap-wrap canvas#map-canvas {
     pointer-events: none;
@@ -490,6 +500,27 @@
     transition: background .15s, color .15s;
   }
   .btn-osm-view:hover { background: var(--border); color: var(--text); }
+
+  /* Manual azimuth measurement */
+  .measure-bar {
+    display: flex; align-items: center; gap: 7px; flex-wrap: wrap;
+    padding: 7px 12px;
+    border-top: 1px solid var(--border);
+    background: var(--surface);
+    flex-shrink: 0;
+    font-size: .72rem;
+  }
+  .measure-bar button {
+    background: var(--surface2); border: 1px solid var(--border);
+    color: var(--text); border-radius: 6px; padding: 5px 8px;
+    font: inherit; cursor: pointer; white-space: nowrap;
+  }
+  .measure-bar button:hover { background: var(--border); }
+  .measure-bar button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .measure-bar button:disabled { opacity: .4; cursor: default; }
+  #measure-result { flex: 1 1 100%; color: var(--text2); min-height: 1em; line-height: 1.4; }
+  #measure-result strong { color: var(--text); }
+  #measure-mode-hint { color: var(--accent2); }
 
   /* Nav */
   .detail-nav {
@@ -599,6 +630,7 @@
     <span>✅ <b id="stat-done">-</b></span>
     <span>מוצג: <b id="stat-shown">-</b></span>
   </div>
+  <button class="btn-icon" id="export-measurements-btn" title="ייצוא מדידות זווית לקובץ CSV">⬇ ייצוא מדידות <span id="measurement-count">0</span></button>
   <button class="btn-icon" id="toggle-sidebar-btn">☰ רשימה</button>
 </header>
 
@@ -652,6 +684,7 @@
       <canvas id="img-canvas"></canvas>
       <canvas id="map-canvas"></canvas>
       <canvas id="arrow-canvas"></canvas>
+      <canvas id="measure-canvas" aria-label="סימון שתי נקודות למדידת כיוון בתמונה השמורה"></canvas>
       <div class="govmap-zoom-ctrl hidden" id="govmap-zoom-ctrl" role="group" aria-label="זום מסונכרן ב-GovMap">
         <button type="button" id="govmap-zoom-in" title="התקרב (מסונכרן לשתי שכבות GovMap)" aria-label="התקרב ב-GovMap">+</button>
         <span id="govmap-scale-label" title="קנה מידה GovMap (רשת ישראל ITM EPSG:2039)">1:2,000</span>
@@ -708,6 +741,13 @@
       </label>
       <label>צבע <input type="color" id="arrow-color" value="#FFD700"></label>
       <label>עובי <input type="range" id="arrow-width" min="1" max="10" value="4"></label>
+    </div>
+
+    <div class="measure-bar" aria-label="מדידת סטיית כיוון">
+      <button type="button" class="primary" id="measure-start-btn" title="סמן שתי נקודות על התמונה השמורה כדי להגדיר קו וכיוון" disabled>📐 מדוד סטייה</button>
+      <button type="button" id="measure-delete-btn" title="מחיקת המדידה המקומית לבית הכנסת הזה" disabled>מחק</button>
+      <span id="measure-mode-hint" aria-live="polite"></span>
+      <div id="measure-result" aria-live="polite" title="הקו נוצר בין שתי נקודות שמסמנים על התמונה; סטייה חיובית היא עם כיוון השעון ביחס לאזימוט לכיפת הסלע">סמן שתי נקודות על התמונה השמורה: נקודת התחלה ונקודת סיום של הקו.</div>
     </div>
 
     <div class="detail-osm-bar">
@@ -791,6 +831,10 @@ let lastBlendOpacity  = 50;       // remembered 1–99 (%) opacity when clicking
 let detailSourcePref  = 'canvas'; // 'canvas' (saved image) | 'govmap' (dual synced b=0 over b=1)
 let detailDisplayMode = 'canvas'; // active display mode: 'canvas' | 'govmap'
 let govmapZoom        = GOVMAP_DEFAULT_ZOOM;
+const MEASUREMENTS_KEY = 'synagogue-mapping-angle-measurements-v2';
+let angleMeasurements = loadAngleMeasurements();
+let measuringAngle = false;
+let pendingMeasurePoint = null;
 
 // ── Map setup ─────────────────────────────────────────────────────────────────
 const map = L.map('map', { center: [31.5, 35.0], zoom: 8, zoomControl: true });
@@ -897,6 +941,218 @@ const clusters = L.markerClusterGroup({
   },
 });
 map.addLayer(clusters);
+
+// ── Two-point direction measurements on the saved GovMap image ─────────────────
+function loadAngleMeasurements() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(MEASUREMENTS_KEY) || '{}');
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  } catch { return {}; }
+}
+
+function measurementKey(s) {
+  return `${s.osm_type || 'osm'}/${s.osm_id}`;
+}
+
+function saveAngleMeasurements() {
+  try {
+    localStorage.setItem(MEASUREMENTS_KEY, JSON.stringify(angleMeasurements));
+    updateMeasurementCount();
+    return true;
+  } catch {
+    setMeasurementMessage('לא ניתן לשמור בדפדפן (ייתכן שמצב פרטי או שהאחסון מלא).', true);
+    return false;
+  }
+}
+
+function updateMeasurementCount() {
+  const count = Object.keys(angleMeasurements).length;
+  const el = document.getElementById('measurement-count');
+  if (el) el.textContent = count.toLocaleString();
+  const exportBtn = document.getElementById('export-measurements-btn');
+  if (exportBtn) exportBtn.disabled = count === 0;
+}
+
+function signedAngleDifference(measured, target) {
+  return ((measured - target + 540) % 360) - 180;
+}
+
+function setMeasurementMessage(message, error = false) {
+  const el = document.getElementById('measure-result');
+  if (!el) return;
+  el.textContent = message;
+  el.style.color = error ? 'var(--danger)' : '';
+}
+
+function syncMeasurementButton() {
+  const btn = document.getElementById('measure-start-btn');
+  if (!btn) return;
+  const s = selectedIdx === null ? null : filtered[selectedIdx];
+  const ready = !!s && detailDisplayMode === 'canvas' && imageCache.has(s.osm_id);
+  btn.disabled = !ready && !measuringAngle;
+  btn.title = detailDisplayMode === 'canvas'
+    ? (ready ? 'סמן שתי נקודות על התמונה השמורה כדי להגדיר קו וכיוון' : 'ממתין לטעינת התמונה השמורה')
+    : 'המדידה זמינה רק על התמונה השמורה; עבור למצב ״תמונה״';
+}
+
+function imagePointFraction(s, img, canvasX, canvasY) {
+  const p = placement(s, img);
+  const x = (canvasX - p.dx) / (img.width * p.k);
+  const y = (canvasY - p.dy) / (img.height * p.k);
+  if (x < 0 || x > 1 || y < 0 || y > 1) return null;
+  return { x, y };
+}
+
+function drawMeasurement(s, img, record = null, firstPoint = null) {
+  sizeCanvas(measureCanvas);
+  const ctx = measureCanvas.getContext('2d');
+  ctx.clearRect(0, 0, measureCanvas.width, measureCanvas.height);
+  if (!img || (!record && !firstPoint)) return;
+  const p = placement(s, img);
+  const toScreen = point => ({
+    x: p.dx + point.x * img.width * p.k,
+    y: p.dy + point.y * img.height * p.k,
+  });
+  const start = record
+    ? toScreen({ x: record.start_x_fraction, y: record.start_y_fraction })
+    : toScreen(firstPoint);
+  const end = record ? toScreen({ x: record.end_x_fraction, y: record.end_y_fraction }) : null;
+
+  ctx.save();
+  ctx.strokeStyle = '#ff4d8d';
+  ctx.fillStyle = '#ff4d8d';
+  ctx.lineWidth = 3;
+  ctx.lineCap = 'round';
+  ctx.shadowColor = 'rgba(0,0,0,.8)';
+  ctx.shadowBlur = 5;
+  if (end) {
+    ctx.beginPath(); ctx.moveTo(start.x, start.y); ctx.lineTo(end.x, end.y); ctx.stroke();
+    const angle = Math.atan2(end.y - start.y, end.x - start.x);
+    const head = 12;
+    ctx.beginPath();
+    ctx.moveTo(end.x, end.y);
+    ctx.lineTo(end.x - head * Math.cos(angle - .5), end.y - head * Math.sin(angle - .5));
+    ctx.lineTo(end.x - head * Math.cos(angle + .5), end.y - head * Math.sin(angle + .5));
+    ctx.closePath(); ctx.fill();
+  }
+  [start, end].filter(Boolean).forEach((point, i) => {
+    ctx.beginPath(); ctx.arc(point.x, point.y, 6, 0, Math.PI * 2); ctx.fill();
+    ctx.lineWidth = 2; ctx.strokeStyle = '#fff'; ctx.stroke();
+    ctx.fillStyle = '#fff'; ctx.font = 'bold 11px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(String(i + 1), point.x, point.y);
+    ctx.fillStyle = '#ff4d8d'; ctx.strokeStyle = '#fff';
+  });
+  ctx.restore();
+}
+
+function renderMeasurement() {
+  const result = document.getElementById('measure-result');
+  const removeBtn = document.getElementById('measure-delete-btn');
+  if (result) result.style.color = '';
+  if (selectedIdx === null) {
+    clearCanvas(measureCanvas);
+    if (result) result.textContent = 'בחר בית כנסת כדי למדוד כיוון על התמונה השמורה.';
+    if (removeBtn) removeBtn.disabled = true;
+    syncMeasurementButton();
+    return;
+  }
+  const s = filtered[selectedIdx];
+  const record = angleMeasurements[measurementKey(s)];
+  const img = imageCache.get(s.osm_id);
+  if (removeBtn) removeBtn.disabled = !record;
+  if (img) drawMeasurement(s, img, record);
+  else clearCanvas(measureCanvas);
+  if (!record) {
+    if (result) result.textContent = detailDisplayMode === 'canvas'
+      ? 'לחץ על ״מדוד סטייה״ ואז סמן שתי נקודות על התמונה השמורה: התחלה וסיום של הקו.'
+      : 'עבור לתצוגת ״תמונה״ כדי למדוד על התמונה השמורה.';
+  } else if (result) {
+    const deviation = Number(record.deviation_deg);
+    result.innerHTML = `<strong>קו: ${Number(record.measured_azimuth_deg).toFixed(1)}°</strong> · סטייה מהאזימוט לכיפת הסלע: <strong>${deviation >= 0 ? '+' : ''}${deviation.toFixed(1)}°</strong>`;
+  }
+  syncMeasurementButton();
+}
+
+function startAngleMeasurement() {
+  if (selectedIdx === null) return;
+  if (detailDisplayMode !== 'canvas') {
+    setMeasurementMessage('המדידה מתבצעת על התמונה השמורה בלבד. עבור לתצוגת ״תמונה״.', true);
+    return;
+  }
+  const s = filtered[selectedIdx];
+  if (!imageCache.has(s.osm_id)) {
+    setMeasurementMessage('התמונה השמורה עדיין נטענת. נסה שוב בעוד רגע.', true);
+    return;
+  }
+  measuringAngle = true;
+  pendingMeasurePoint = null;
+  measureCanvas.classList.add('measuring');
+  document.getElementById('measure-start-btn').textContent = 'ביטול מדידה';
+  document.getElementById('measure-mode-hint').textContent = 'סמן נקודת התחלה ואז נקודת סיום על התמונה';
+  setMeasurementMessage('הקו יוגדר במפורש בין שתי הנקודות שתסמן על התמונה.', false);
+  syncMeasurementButton();
+}
+
+function stopAngleMeasurement() {
+  measuringAngle = false;
+  pendingMeasurePoint = null;
+  measureCanvas.classList.remove('measuring');
+  const btn = document.getElementById('measure-start-btn');
+  const hint = document.getElementById('measure-mode-hint');
+  if (btn) btn.textContent = '📐 מדוד סטייה';
+  if (hint) hint.textContent = '';
+  syncMeasurementButton();
+}
+
+function completeAngleMeasurement(startPoint, endPoint, s, img) {
+  const dx = (endPoint.x - startPoint.x) * img.width;
+  const dy = (endPoint.y - startPoint.y) * img.height;
+  if (Math.hypot(dx, dy) < 3) {
+    setMeasurementMessage('הנקודות קרובות מדי. סמן שתי נקודות ברורות יותר.', true);
+    pendingMeasurePoint = null;
+    drawMeasurement(s, img);
+    return;
+  }
+  // Image coordinates are north-up: x grows east and y grows south.
+  const measured = (Math.atan2(dx, -dy) * 180 / Math.PI + 360) % 360;
+  const target = Number(s.azimuth_to_dome) || 0;
+  const deviation = signedAngleDifference(measured, target);
+  angleMeasurements[measurementKey(s)] = {
+    osm_id: s.osm_id,
+    osm_type: s.osm_type || '',
+    name: s.name || '',
+    city: s.city || '',
+    latitude: Number(s.lat),
+    longitude: Number(s.lon),
+    target_azimuth_deg: target,
+    measured_azimuth_deg: Number(measured.toFixed(2)),
+    deviation_deg: Number(deviation.toFixed(2)),
+    start_x_fraction: Number(startPoint.x.toFixed(6)),
+    start_y_fraction: Number(startPoint.y.toFixed(6)),
+    end_x_fraction: Number(endPoint.x.toFixed(6)),
+    end_y_fraction: Number(endPoint.y.toFixed(6)),
+    image_width_px: img.width,
+    image_height_px: img.height,
+    measured_at: new Date().toISOString(),
+  };
+  stopAngleMeasurement();
+  saveAngleMeasurements();
+  renderMeasurement();
+}
+
+function exportAngleMeasurements() {
+  const records = Object.values(angleMeasurements);
+  if (!records.length) return;
+  const columns = ['osm_type', 'osm_id', 'name', 'city', 'latitude', 'longitude', 'target_azimuth_deg', 'measured_azimuth_deg', 'deviation_deg', 'start_x_fraction', 'start_y_fraction', 'end_x_fraction', 'end_y_fraction', 'image_width_px', 'image_height_px', 'measured_at'];
+  const csvCell = value => `"${String(value ?? '').replaceAll('"', '""')}"`;
+  const csv = '\uFEFF' + [columns.map(csvCell).join(','), ...records.map(row => columns.map(key => csvCell(row[key])).join(','))].join('\r\n');
+  const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `synagogue-angle-measurements-${new Date().toISOString().slice(0, 10)}.csv`;
+  a.click();
+  URL.revokeObjectURL(url);
+}
 
 // ── Load data ─────────────────────────────────────────────────────────────────
 async function loadData() {
@@ -1038,6 +1294,8 @@ function select(idx) {
 
   // Load dual GovMap iframes or saved image canvas
   loadImage(s);
+  stopAngleMeasurement();
+  renderMeasurement();
 }
 
 // ── WGS84 (EPSG:4326) → Israeli Transverse Mercator (EPSG:2039 / IG05/12) ────
@@ -1166,6 +1424,7 @@ const govmapMapFrame  = document.getElementById('govmap-map-frame');
 const imgCanvas       = document.getElementById('img-canvas');
 const mapCanvas       = document.getElementById('map-canvas');
 const arrCanvas       = document.getElementById('arrow-canvas');
+const measureCanvas   = document.getElementById('measure-canvas');
 const mapStatusPill   = document.getElementById('map-status-pill');
 const detailMapAttrib = document.getElementById('detail-map-attrib');
 const govmapZoomCtrl  = document.getElementById('govmap-zoom-ctrl');
@@ -1354,6 +1613,7 @@ function resetGovmapFrames({ unload = true } = {}) {
 function setDetailDisplayMode(mode, s = null) {
   detailDisplayMode = mode === 'canvas' ? 'canvas' : 'govmap';
   const isCanvas = detailDisplayMode === 'canvas';
+  if (!isCanvas && measuringAngle) stopAngleMeasurement();
   imgCanvas.style.display = isCanvas ? 'block' : 'none';
   govmapZoomCtrl.classList.toggle('hidden', isCanvas);
   govmapSyncBadge.classList.toggle('hidden', isCanvas);
@@ -1365,6 +1625,7 @@ function setDetailDisplayMode(mode, s = null) {
     detailMapAttrib.classList.add('hidden');
     clearCanvas(imgCanvas);
     clearCanvas(mapCanvas);
+    clearCanvas(measureCanvas);
     updateGovmapZoomUi();
   }
 
@@ -1385,6 +1646,7 @@ function setDetailDisplayMode(mode, s = null) {
     : 'הורדת PNG זמינה במצב "תמונה" (מגבלת cross-origin של GovMap)';
 
   syncDetailSourceButtons(s || (selectedIdx !== null ? filtered[selectedIdx] : null));
+  syncMeasurementButton();
 }
 
 function syncDetailSourceButtons(s) {
@@ -1667,6 +1929,7 @@ function loadCanvasImage(s, url) {
   const cached = imageCache.get(s.osm_id);
   if (cached) {
     const p = renderImage(s, cached);
+    renderMeasurement();
     setLoadingOverlay(false);
     if (arrowOn) drawArrow(s.azimuth_to_dome);
     if (effectiveDetailMapOpacity() > 0) ensureDetailMap(s, gridFor(cached), p);
@@ -1678,13 +1941,14 @@ function loadCanvasImage(s, url) {
     ensureDetailMap(s, TILE_GRID);
   }
 
-  const img = new Image();
-  img.crossOrigin = 'anonymous';
-  img.referrerPolicy = 'strict-origin-when-cross-origin';
-  img.onload = () => {
+  // Prefer CORS-enabled loading (which permits PNG export), but retry without
+  // CORS if the saved image host does not send Access-Control-Allow-Origin.
+  // The browser can still display and measure that image; only canvas export is restricted.
+  loadImgWithCorsFallback(url).then(({ img }) => {
     if (req !== imageReq) return;          // user already moved on
     imageCache.set(s.osm_id, img);
     const p = renderImage(s, img);
+    renderMeasurement();
     setLoadingOverlay(false);
     const actualGrid = gridFor(img);
     if (currentMapEntry && currentMapEntry.osmId === s.osm_id && currentMapEntry.grid === actualGrid) {
@@ -1699,17 +1963,16 @@ function loadCanvasImage(s, url) {
       ensureDetailMap(s, actualGrid, p);
     }
     if (arrowOn) drawArrow(s.azimuth_to_dome);
-  };
-  img.onerror = () => {
+  }).catch(() => {
     if (req !== imageReq) return;
-    // Saved image URL failed — fall back cleanly to dual GovMap iframes
+    // The saved image itself is unavailable; only then fall back to live GovMap.
     ++mapReq;
     currentMapEntry = null;
     mapLoadingKey   = null;
+    setMapStatus('התמונה השמורה לא נטענה; עברנו לתצוגת GovMap החיה.', { error: true });
     setDetailDisplayMode('govmap', s);
     loadGovmapDual(s, { showSpinner: true });
-  };
-  img.src = url;
+  });
 }
 
 // ── Saved companion _map image loader (local _map / supabase_map_url only) ────
@@ -2161,6 +2424,8 @@ document.getElementById('detail-close').addEventListener('click', () => {
   resetGovmapFrames({ unload: true });
   setLoadingOverlay(false);
   selectedIdx     = null;
+  stopAngleMeasurement();
+  renderMeasurement();
   currentMapEntry = null;
   mapLoadingKey   = null;
   mapFailedKey    = null;
@@ -2214,10 +2479,52 @@ document.getElementById('btn-download').addEventListener('click', () => {
   }
 });
 
-window.addEventListener('resize', redrawArrow);
+measureCanvas.addEventListener('pointerdown', event => {
+  if (!measuringAngle || selectedIdx === null) return;
+  event.preventDefault();
+  const rect = measureCanvas.getBoundingClientRect();
+  const x = (event.clientX - rect.left) * (measureCanvas.width / rect.width);
+  const y = (event.clientY - rect.top) * (measureCanvas.height / rect.height);
+  const s = filtered[selectedIdx];
+  const img = imageCache.get(s.osm_id);
+  if (!img) return;
+  const point = imagePointFraction(s, img, x, y);
+  if (!point) {
+    setMeasurementMessage('יש לבחור נקודה בתוך שטח התמונה.', true);
+    return;
+  }
+  if (!pendingMeasurePoint) {
+    pendingMeasurePoint = point;
+    drawMeasurement(s, img, null, point);
+    setMeasurementMessage('נקודת התחלה סומנה. כעת בחר נקודת סיום כדי להגדיר את הקו.', false);
+    return;
+  }
+  completeAngleMeasurement(pendingMeasurePoint, point, s, img);
+});
+
+document.getElementById('measure-start-btn').addEventListener('click', () => {
+  if (measuringAngle) { stopAngleMeasurement(); renderMeasurement(); }
+  else startAngleMeasurement();
+});
+window.addEventListener('keydown', event => {
+  if (event.key === 'Escape' && measuringAngle) {
+    stopAngleMeasurement();
+    renderMeasurement();
+  }
+});
+document.getElementById('measure-delete-btn').addEventListener('click', () => {
+  if (selectedIdx === null) return;
+  delete angleMeasurements[measurementKey(filtered[selectedIdx])];
+  saveAngleMeasurements();
+  renderMeasurement();
+});
+document.getElementById('export-measurements-btn').addEventListener('click', exportAngleMeasurements);
+
+window.addEventListener('resize', () => { redrawArrow(); renderMeasurement(); });
 
 // ── Boot ──────────────────────────────────────────────────────────────────────
 // Force Leaflet to remeasure its container after the flex layout has settled
+updateMeasurementCount();
 setTimeout(() => map.invalidateSize(), 100);
 loadData().catch(e => setStatus('שגיאה: ' + e.message));
 </script>
