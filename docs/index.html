@@ -810,9 +810,6 @@ const GOVMAP_SCALES = {
   13: '1:500',
 };
 const GOVMAP_LOAD_TIMEOUT_MS = 6000;
-// When running via src/server.py locally, images are served from /img/.
-// On GitHub Pages there are no local images — fall back to Supabase / GovMap.
-const IS_LOCAL = location.hostname === 'localhost' || location.hostname === '127.0.0.1';
 
 // ── State ─────────────────────────────────────────────────────────────────────
 let synagogues  = [];
@@ -1409,15 +1406,16 @@ function updateGovmapPortalLink(s) {
 
 // ── Image / GovMap display ────────────────────────────────────────────────────
 //
-//  Default mode (`govmap`):
+//  Default mode (`canvas`, "תמונה"):
+//    • Base satellite: local /img/<path> (when served by src/server.py) → s.supabase_url
+//      (tried with CORS first so PNG download works, falling back to non-CORS if needed)
+//    • Companion map:  local _map image → s.supabase_map_url (never ESRI tiles);
+//      if unavailable when the user requests blending, switches to GovMap.
+//
+//  Live mode (`govmap`):
 //    Dual synced GovMap embed iframes centered at identical EPSG:2039 ITM coords:
 //      • Base iframe    (#govmap-sat-frame): b=1 — תצלום אוויר (aerial orthophoto)
 //      • Overlay iframe (#govmap-map-frame): b=0 — רחובות ומבנים (opacity 0..1)
-//
-//  Optional mode (`canvas`, when user selects "תמונה" and a saved image exists):
-//    • Base satellite: local /img/<path> (IS_LOCAL) or s.supabase_url
-//    • Companion map:  local _map image or s.supabase_map_url (never ESRI tiles);
-//      if unavailable when blending is requested, switches seamlessly to GovMap.
 //
 const govmapSatFrame  = document.getElementById('govmap-sat-frame');
 const govmapMapFrame  = document.getElementById('govmap-map-frame');
@@ -1442,6 +1440,8 @@ let currentMapEntry = null; // { osmId, grid, drawable, tainted, attribution, at
 let mapLoadingKey   = null; // `${osmId}:${grid}` currently in-flight
 let mapFailedKey    = null; // `${osmId}:${grid}` whose direct _map sources failed
 let mapStatusTimer  = null;
+let mapStatusSticky = false; // prevents GovMap load status from clearing an active notice
+let canvasLoadFailedOsmId = null; // osm_id whose explicit saved-image load failed
 
 let govmapReq       = 0;    // guards against stale iframe onload / timeout events
 let govmapSatUrl    = '';
@@ -1461,27 +1461,38 @@ function lruSet(cache, key, value, max) {
   }
 }
 
-function savedImageUrl(s) {
-  if (!s) return '';
-  if (IS_LOCAL && s.image_path) return '/img/' + String(s.image_path).replace(/\\/g, '/');
-  if (s.supabase_url)           return s.supabase_url;
-  return '';
+function localImgUrl(rel) {
+  if (!rel) return '';
+  const normalized = String(rel).replace(/\\/g, '/').replace(/^\/+/, '');
+  return '/img/' + normalized.split('/').map(encodeURIComponent).join('/');
+}
+
+function savedImageUrls(s) {
+  if (!s) return [];
+  const urls = [];
+  if (location.protocol !== 'file:' && s.image_path) {
+    urls.push(localImgUrl(s.image_path));
+  }
+  if (s.supabase_url) {
+    urls.push(s.supabase_url);
+  }
+  return urls;
 }
 
 function hasSavedImage(s) {
-  return !!savedImageUrl(s);
+  return savedImageUrls(s).length > 0;
 }
 
 function imageSource(s) {
-  const url = savedImageUrl(s);
-  if (detailSourcePref === 'canvas' && url) return { type: 'canvas', url };
+  const urls = savedImageUrls(s);
+  if (detailSourcePref === 'canvas' && urls.length > 0) return { type: 'canvas', urls };
   return { type: 'govmap' };
 }
 
 function deriveMapPath(satPath) {
   if (!satPath) return '';
   const normalized = String(satPath).replace(/\\/g, '/');
-  const m = normalized.match(/^(.*)(\.[^./]+)$/);
+  const m = normalized.match(/^([\s\S]*)(\.[^./]+)$/);
   return m ? `${m[1]}_map${m[2]}` : `${normalized}_map`;
 }
 
@@ -1490,11 +1501,11 @@ function mapDirectUrls(s) {
   const defaultAttrib = isGovmap ? '© המרכז למיפוי ישראל (GovMap)' : 'מפה שמורה (_map)';
   const defaultHref   = isGovmap ? 'https://www.govmap.gov.il/' : 'https://www.openstreetmap.org/copyright';
   const urls = [];
-  if (IS_LOCAL) {
+  if (location.protocol !== 'file:') {
     const rel = s.map_image_path || deriveMapPath(s.image_path);
     if (rel) {
       urls.push({
-        url: '/img/' + String(rel).replace(/\\/g, '/'),
+        url: localImgUrl(rel),
         attribution: isGovmap ? defaultAttrib : 'מפה מקומית (_map)',
         attribHref: defaultHref,
       });
@@ -1550,14 +1561,16 @@ function effectiveDetailMapOpacity() {
   return Math.max(0, Math.min(1, detailMapOpacity / 100));
 }
 
-function setMapStatus(msg, { error = false, autoHideMs = 0 } = {}) {
+function setMapStatus(msg, { error = false, autoHideMs = 0, sticky = false } = {}) {
   clearTimeout(mapStatusTimer);
   if (!msg) {
+    mapStatusSticky = false;
     mapStatusPill.textContent = '';
     mapStatusPill.classList.add('hidden');
     mapStatusPill.classList.remove('error');
     return;
   }
+  mapStatusSticky = !!sticky;
   mapStatusPill.textContent = msg;
   mapStatusPill.classList.toggle('error', !!error);
   mapStatusPill.classList.remove('hidden');
@@ -1639,13 +1652,14 @@ function setDetailDisplayMode(mode, s = null) {
     opacityLabel.textContent = isCanvas ? 'שקיפות מפה (_map)' : 'שקיפות GovMap (b=0)';
   }
 
+  const target = s || (selectedIdx !== null ? filtered[selectedIdx] : null);
   const dlBtn = document.getElementById('btn-download');
-  dlBtn.disabled = !isCanvas;
+  dlBtn.disabled = !isCanvas || !target || !imageCache.has(target.osm_id);
   dlBtn.title = isCanvas
     ? 'הורדת התמונה המוצגת (כולל שכבת מפה שמורה וחץ)'
     : 'הורדת PNG זמינה במצב "תמונה" (מגבלת cross-origin של GovMap)';
 
-  syncDetailSourceButtons(s || (selectedIdx !== null ? filtered[selectedIdx] : null));
+  syncDetailSourceButtons(target);
   syncMeasurementButton();
 }
 
@@ -1722,12 +1736,12 @@ function syncDetailMapVisibility() {
 }
 
 function switchToGovmapForBlend(s, notice = '') {
-  detailSourcePref = 'govmap';
   ++imageReq;
   ++mapReq;
   currentMapEntry = null;
   mapLoadingKey   = null;
   mapFailedKey    = null;
+  canvasLoadFailedOsmId = null;
   setDetailDisplayMode('govmap', s);
   loadGovmapDual(s, { showSpinner: true, notice });
 }
@@ -1741,7 +1755,7 @@ function setDetailSource(src) {
   const s = filtered[selectedIdx];
   if (next === 'canvas' && !hasSavedImage(s)) return;
   detailSourcePref = next;
-  if (next === detailDisplayMode) return;
+  if (next === detailDisplayMode && !(next === 'canvas' && canvasLoadFailedOsmId === s.osm_id)) return;
   // When returning to saved single satellite image with no companion _map file,
   // reset blend mode to pure satellite so it does not bounce back to GovMap.
   if (next === 'canvas' && mapDirectUrls(s).length === 0 && effectiveDetailMapOpacity() > 0) {
@@ -1749,7 +1763,7 @@ function setDetailSource(src) {
     detailMapOpacity = 0;
     syncDetailBlendControls();
   }
-  loadImage(s);
+  loadImage(s, { explicit: true });
 }
 
 function setDetailLayerMode(mode) {
@@ -1772,7 +1786,7 @@ function setDetailLayerMode(mode) {
   if (detailDisplayMode === 'govmap') {
     syncGovmapFrames(filtered[selectedIdx]);
   } else if (nextAlpha > 0) {
-    requestDetailMapForCurrent();
+    requestDetailMapForCurrent({ allowGovmapFallback: true });
   }
 }
 
@@ -1795,7 +1809,7 @@ function setDetailMapOpacity(pct) {
   if (detailDisplayMode === 'govmap') {
     syncGovmapFrames(filtered[selectedIdx]);
   } else if (v > 0) {
-    requestDetailMapForCurrent();
+    requestDetailMapForCurrent({ allowGovmapFallback: true });
   }
 }
 
@@ -1900,12 +1914,38 @@ function renderMapImage(s, satImg, mapDrawable, precomputedPlacement = null) {
   ctx.drawImage(mapDrawable, p.dx, p.dy, satImg.width * p.k, satImg.height * p.k);
 }
 
-function loadImage(s) {
+function renderCanvasError(message, submessage = '') {
+  sizeCanvas(imgCanvas);
+  sizeCanvas(arrCanvas);
+  clearCanvas(arrCanvas);
+  const ctx = imgCanvas.getContext('2d');
+  const W = imgCanvas.width, H = imgCanvas.height;
+  ctx.clearRect(0, 0, W, H);
+  ctx.fillStyle = '#1a1d27';
+  ctx.fillRect(0, 0, W, H);
+  if (W < 40 || H < 40) return;
+  ctx.save();
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.direction = 'rtl';
+  ctx.fillStyle = '#e8eaf6';
+  ctx.font = '600 14px "Segoe UI", system-ui, sans-serif';
+  ctx.fillText(message, W / 2, H / 2 - (submessage ? 12 : 0), W - 32);
+  if (submessage) {
+    ctx.fillStyle = '#9099c4';
+    ctx.font = '12px "Segoe UI", system-ui, sans-serif';
+    ctx.fillText(submessage, W / 2, H / 2 + 12, W - 32);
+  }
+  ctx.restore();
+}
+
+function loadImage(s, { explicit = false } = {}) {
   ++imageReq;
   ++mapReq;
   currentMapEntry = null;
   mapLoadingKey   = null;
   mapFailedKey    = null;
+  canvasLoadFailedOsmId = null;
   sizeCanvas(mapCanvas);
   clearCanvas(mapCanvas);
   setMapStatus('');
@@ -1914,7 +1954,7 @@ function loadImage(s) {
   if (src.type === 'canvas') {
     setDetailDisplayMode('canvas', s);
     setLoadingOverlay(true, 'טוען תמונה…');
-    loadCanvasImage(s, src.url);
+    loadCanvasImage(s, src.urls, { explicit });
   } else {
     setDetailDisplayMode('govmap', s);
     loadGovmapDual(s, { showSpinner: true });
@@ -1922,37 +1962,58 @@ function loadImage(s) {
 }
 
 // ── Saved canvas image (local disk or Supabase URL) ───────────────────────────
-function loadCanvasImage(s, url) {
+async function loadCanvasImage(s, urls, { explicit = false } = {}) {
   sizeCanvas(imgCanvas);
   sizeCanvas(arrCanvas);
 
   const cached = imageCache.get(s.osm_id);
   if (cached) {
+    canvasLoadFailedOsmId = null;
     const p = renderImage(s, cached);
     renderMeasurement();
     setLoadingOverlay(false);
+    const dlBtn = document.getElementById('btn-download');
+    if (dlBtn) dlBtn.disabled = false;
     if (arrowOn) drawArrow(s.azimuth_to_dome);
-    if (effectiveDetailMapOpacity() > 0) ensureDetailMap(s, gridFor(cached), p);
+    if (effectiveDetailMapOpacity() > 0) {
+      ensureDetailMap(s, gridFor(cached), p, { allowGovmapFallback: false });
+    }
     return;
   }
 
   const req = ++imageReq;
   if (effectiveDetailMapOpacity() > 0 && mapDirectUrls(s).length > 0) {
-    ensureDetailMap(s, TILE_GRID);
+    ensureDetailMap(s, TILE_GRID, null, { allowGovmapFallback: false });
   }
 
   // Prefer CORS-enabled loading (which permits PNG export), but retry without
   // CORS if the saved image host does not send Access-Control-Allow-Origin.
   // The browser can still display and measure that image; only canvas export is restricted.
-  loadImgWithCorsFallback(url).then(({ img }) => {
-    if (req !== imageReq) return;          // user already moved on
-    imageCache.set(s.osm_id, img);
-    const p = renderImage(s, img);
+  let loadedImg = null;
+  for (const url of urls) {
+    try {
+      const res = await loadImgWithCorsFallback(url);
+      if (req !== imageReq) return;          // user already moved on
+      loadedImg = res.img;
+      break;
+    } catch {
+      if (req !== imageReq) return;
+    }
+  }
+
+  if (req !== imageReq) return;
+
+  if (loadedImg) {
+    canvasLoadFailedOsmId = null;
+    imageCache.set(s.osm_id, loadedImg);
+    const p = renderImage(s, loadedImg);
     renderMeasurement();
     setLoadingOverlay(false);
-    const actualGrid = gridFor(img);
+    const dlBtn = document.getElementById('btn-download');
+    if (dlBtn) dlBtn.disabled = false;
+    const actualGrid = gridFor(loadedImg);
     if (currentMapEntry && currentMapEntry.osmId === s.osm_id && currentMapEntry.grid === actualGrid) {
-      renderMapImage(s, img, currentMapEntry.drawable, p);
+      renderMapImage(s, loadedImg, currentMapEntry.drawable, p);
       syncDetailMapVisibility();
     } else if (effectiveDetailMapOpacity() > 0) {
       if (currentMapEntry && currentMapEntry.grid !== actualGrid) {
@@ -1960,24 +2021,45 @@ function loadCanvasImage(s, url) {
         clearCanvas(mapCanvas);
         syncDetailMapVisibility();
       }
-      ensureDetailMap(s, actualGrid, p);
+      ensureDetailMap(s, actualGrid, p, { allowGovmapFallback: false });
     }
     if (arrowOn) drawArrow(s.azimuth_to_dome);
-  }).catch(() => {
-    if (req !== imageReq) return;
-    // The saved image itself is unavailable; only then fall back to live GovMap.
-    ++mapReq;
-    currentMapEntry = null;
-    mapLoadingKey   = null;
-    setMapStatus('התמונה השמורה לא נטענה; עברנו לתצוגת GovMap החיה.', { error: true });
-    setDetailDisplayMode('govmap', s);
-    loadGovmapDual(s, { showSpinner: true });
+    return;
+  }
+
+  // All saved image URLs failed
+  ++mapReq;
+  currentMapEntry = null;
+  mapLoadingKey   = null;
+  if (explicit) {
+    // User explicitly requested "תמונה" — stay in canvas mode and explain the failure
+    // instead of silently bouncing back to GovMap.
+    canvasLoadFailedOsmId = s.osm_id;
+    setLoadingOverlay(false);
+    const dlBtn = document.getElementById('btn-download');
+    if (dlBtn) dlBtn.disabled = true;
+    renderCanvasError(
+      'לא ניתן לטעון את התמונה השמורה',
+      'בדוק חיבור לשרת התמונות או לחץ GovMap לתצוגה חיה'
+    );
+    renderMeasurement();
+    setMapStatus('טעינת התמונה השמורה נכשלה', { error: true });
+    return;
+  }
+
+  // Automatic fallback on initial selection — switch to GovMap with a visible error notice
+  setDetailDisplayMode('govmap', s);
+  loadGovmapDual(s, {
+    showSpinner: true,
+    notice: 'התמונה השמורה לא נטענה; עברנו לתצוגת GovMap החיה.',
+    noticeError: true,
   });
 }
 
 // ── Saved companion _map image loader (local _map / supabase_map_url only) ────
 function isSameOriginUrl(url) {
   try {
+    if (!location.origin || location.origin === 'null') return false;
     return new URL(url, location.href).origin === location.origin;
   } catch {
     return false;
@@ -2021,15 +2103,29 @@ function applyLoadedMap(s, grid, entry, precomputedPlacement = null) {
   syncDetailMapVisibility();
 }
 
-function requestDetailMapForCurrent() {
+function requestDetailMapForCurrent({ allowGovmapFallback = false } = {}) {
   if (selectedIdx === null || detailDisplayMode !== 'canvas') return;
   const s = filtered[selectedIdx];
+  if (canvasLoadFailedOsmId === s.osm_id) {
+    if (allowGovmapFallback) {
+      switchToGovmapForBlend(s, 'עובר ל-GovMap (b=0 על b=1) לסופראימפוז');
+    }
+    return;
+  }
   const satImg = imageCache.get(s.osm_id);
   const grid = satImg ? gridFor(satImg) : TILE_GRID;
-  ensureDetailMap(s, grid);
+  ensureDetailMap(s, grid, null, { allowGovmapFallback });
 }
 
-async function ensureDetailMap(s, grid = TILE_GRID, precomputedPlacement = null) {
+function fallbackCanvasToSatOnly(notice) {
+  detailLayerMode  = 'sat';
+  detailMapOpacity = 0;
+  syncDetailBlendControls();
+  syncDetailMapVisibility();
+  if (notice) setMapStatus(notice, { autoHideMs: 3200, sticky: true });
+}
+
+async function ensureDetailMap(s, grid = TILE_GRID, precomputedPlacement = null, { allowGovmapFallback = false } = {}) {
   const key = `${s.osm_id}:${grid}`;
   if (currentMapEntry && currentMapEntry.osmId === s.osm_id && currentMapEntry.grid === grid && currentMapEntry.complete) {
     const satImg = imageCache.get(s.osm_id);
@@ -2040,11 +2136,16 @@ async function ensureDetailMap(s, grid = TILE_GRID, precomputedPlacement = null)
   if (mapLoadingKey === key || mapFailedKey === key) return;
 
   // Try direct pre-rendered companion map images (local _map or supabase_map_url).
-  // Never fall back to ESRI tiles: if no companion _map image exists, switch to
-  // dual synced GovMap iframes (b=0 streets/buildings over b=1 aerial orthophoto).
+  // Never fall back to ESRI tiles: if unavailable when the user explicitly requests
+  // blending, switch to GovMap; during saved-image ("תמונה") loads, stay on the saved
+  // satellite image instead of bouncing back to GovMap.
   const directUrls = mapDirectUrls(s);
   if (directUrls.length === 0) {
-    switchToGovmapForBlend(s, 'עובר ל-GovMap (b=0 על b=1) לסופראימפוז');
+    if (allowGovmapFallback) {
+      switchToGovmapForBlend(s, 'עובר ל-GovMap (b=0 על b=1) לסופראימפוז');
+    } else {
+      fallbackCanvasToSatOnly('אין תמונת מפה שמורה — מציג תמונת לוויין שמורה');
+    }
     return;
   }
 
@@ -2082,12 +2183,16 @@ async function ensureDetailMap(s, grid = TILE_GRID, precomputedPlacement = null)
     }
   }
 
-  // No saved _map image loaded — switch to dual GovMap superimpose
+  // No saved _map image loaded
   if (req === mapReq) {
     mapLoadingKey = null;
     mapFailedKey  = key;
     if (effectiveDetailMapOpacity() > 0) {
-      switchToGovmapForBlend(s, 'אין תמונת _map שמורה — עובר ל-GovMap (b=0 על b=1)');
+      if (allowGovmapFallback) {
+        switchToGovmapForBlend(s, 'אין תמונת _map שמורה — עובר ל-GovMap (b=0 על b=1)');
+      } else {
+        fallbackCanvasToSatOnly('אין תמונת _map שמורה — מציג תמונת לוויין שמורה');
+      }
     }
   }
 }
@@ -2116,6 +2221,7 @@ function refreshGovmapStatus(s) {
   sizeCanvas(arrCanvas);
   if (arrowOn && s) drawArrow(s.azimuth_to_dome);
 
+  if (mapStatusSticky) return;
   if (mapWaiting) {
     setMapStatus('טוען שכבת מפה GovMap (b=0)…');
   } else if (satWaiting) {
@@ -2222,7 +2328,7 @@ function flushPendingGovmapLoad() {
   syncGovmapFrames(s, { forceReload: true });
 }
 
-function loadGovmapDual(s, { showSpinner = true, notice = '' } = {}) {
+function loadGovmapDual(s, { showSpinner = true, notice = '', noticeError = false } = {}) {
   anchor = null; // GovMap centers both b=1 and b=0 directly on the synagogue's ITM (x, y)
   ++govmapReq;
   clearGovmapTimers();
@@ -2257,7 +2363,9 @@ function loadGovmapDual(s, { showSpinner = true, notice = '' } = {}) {
                 : 'טוען תצלום אוויר GovMap (b=1)…';
     setLoadingOverlay(true, msg);
   }
-  if (notice) setMapStatus(notice, { autoHideMs: 2800 });
+  if (notice) {
+    setMapStatus(notice, { error: !!noticeError, autoHideMs: noticeError ? 5000 : 2800, sticky: true });
+  }
 
   // Wait until #detail finishes expanding from width 0 so both iframes initialize
   // with the exact same viewport dimensions (prevents sub-pixel/center drift).
@@ -2350,6 +2458,12 @@ function redrawArrow() {
         renderMapImage(s, img, currentMapEntry.drawable, p);
       }
       syncDetailMapVisibility();
+    } else if (canvasLoadFailedOsmId === s.osm_id) {
+      renderCanvasError(
+        'לא ניתן לטעון את התמונה השמורה',
+        'בדוק חיבור לשרת התמונות או לחץ GovMap לתצוגה חיה'
+      );
+      return;
     }
   }
   sizeCanvas(arrCanvas);
@@ -2429,6 +2543,7 @@ document.getElementById('detail-close').addEventListener('click', () => {
   currentMapEntry = null;
   mapLoadingKey   = null;
   mapFailedKey    = null;
+  canvasLoadFailedOsmId = null;
   setMapStatus('');
   document.getElementById('btn-osm-edit').href = '#';
   document.getElementById('btn-osm-view').href = '#';
