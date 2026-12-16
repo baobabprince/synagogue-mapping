@@ -196,6 +196,7 @@
     flex-shrink: 0;
   }
   .detail-close:hover { color: var(--text); background: var(--border); }
+  .detail-controls-btn { display: none; }
 
   /* Stats strip */
   .detail-stats {
@@ -546,7 +547,7 @@
   .map-layer-ctrl {
     position: absolute;
     top: 10px; right: 10px;
-    z-index: 400;
+    z-index: 1000; /* above Leaflet's marker pane (600) */
     display: flex; flex-direction: column; align-items: stretch; gap: 4px;
     max-width: calc(100% - 60px);
     background: var(--surface);
@@ -604,12 +605,108 @@
   #load-progress { width: 200px; height: 4px; background: var(--border); border-radius: 2px; overflow: hidden; }
   #load-bar { height: 100%; background: var(--accent); width: 0%; transition: width .3s; }
 
+  /* Mobile-only scrim behind the list panel */
+  #panel-scrim { display: none; }
+
+  .map-layer-toggle { display: none; }
+
   /* ── Responsive ── */
   @media (max-width: 800px) {
-    :root { --panel-w: 100vw; --detail-w: 100vw; }
-    #sidebar { position: absolute; top: 0; right: 0; height: 100%; z-index: 700; }
-    #detail  { position: absolute; top: 0; left: 0; height: 100%; z-index: 700; }
-    #detail.visible { width: 100vw; }
+    :root { --panel-w: min(88vw, 380px); --detail-w: 100vw; }
+
+    /* Header: two compact rows instead of a squished single row */
+    header { flex-wrap: wrap; gap: 4px 8px; padding: 6px 10px; }
+    header h1 { font-size: .92rem; }
+    .header-stats {
+      order: 3; width: 100%; margin-right: 0;
+      gap: 6px; justify-content: space-between;
+      font-size: .7rem; line-height: 1.2;
+    }
+    .btn-icon { padding: 7px 11px; font-size: .8rem; }
+
+    /* List slides over the map; map stays visible behind the scrim */
+    #sidebar {
+      position: absolute; top: 0; right: 0; height: 100%;
+      width: var(--panel-w); z-index: 700;
+      box-shadow: -6px 0 24px rgba(0,0,0,.5);
+    }
+    #sidebar.collapsed { width: 0; box-shadow: none; }
+
+    /* Detail takes over the screen only while a synagogue is selected */
+    #detail {
+      position: absolute; inset: 0; width: 0; height: 100%;
+      z-index: 800;
+      overflow: hidden;
+      visibility: hidden;
+      pointer-events: none;
+      padding-bottom: env(safe-area-inset-bottom, 0px);
+    }
+    #detail.visible {
+      width: 100vw;
+      visibility: visible;
+      pointer-events: auto;
+    }
+    .detail-topbar { padding: 8px 10px; }
+    .detail-topbar h3 { font-size: .95rem; }
+    .detail-close { width: 34px; height: 34px; font-size: .95rem; }
+    .detail-controls-btn {
+      display: inline-flex; align-items: center; justify-content: center;
+      width: 34px; height: 34px; flex-shrink: 0;
+      background: var(--surface2); color: var(--text2);
+      border: 1px solid var(--border); border-radius: 6px;
+      font-size: 1rem; cursor: pointer;
+    }
+    .detail-controls-btn[aria-expanded="false"] { color: var(--text); background: var(--border); }
+    /* Hide the advanced bars on demand so the image can use the whole screen */
+    #detail.controls-hidden .layer-blend-bar,
+    #detail.controls-hidden .arrow-bar,
+    #detail.controls-hidden .detail-osm-bar { display: none; }
+
+    /* Two info rows, readable at phone width */
+    .detail-stats { grid-template-columns: repeat(2, 1fr); }
+    .ds {
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 6px; padding: 5px 9px; text-align: right;
+    }
+    .ds-label { font-size: .6rem; }
+    .ds-value { font-size: .78rem; margin-top: 0; }
+    #detail-addr { font-size: .68rem !important; }
+
+    /* Comfortable touch targets without stealing too much image space */
+    .layer-blend-bar { padding: 5px 10px; gap: 4px; }
+    .seg-btn { padding: 6px 9px; font-size: .73rem; }
+    .opacity-ctrl { font-size: .7rem; gap: 6px; }
+    .arrow-bar { padding: 6px 10px; gap: 6px 14px; }
+    .arrow-bar label { font-size: .74rem; min-height: 26px; }
+    .arrow-bar input[type=range] { width: 85px; }
+    .detail-osm-bar { padding: 5px 10px 0; gap: 5px; }
+    .btn-osm-edit, .btn-osm-view { padding: 8px 10px; font-size: .75rem; }
+    .detail-nav { padding: 5px 10px calc(6px + env(safe-area-inset-bottom, 0px)); }
+    .detail-nav button, #btn-download {
+      padding: 9px 6px !important; font-size: .8rem !important;
+    }
+
+    /* Map layers start collapsed so the buttons don't cover the map */
+    .map-layer-ctrl { top: 10px; right: 10px; max-width: calc(100% - 20px); padding: 4px; }
+    .map-layer-ctrl.collapsed .map-layer-btns,
+    .map-layer-ctrl.collapsed .map-blend-row { display: none; }
+    .map-layer-toggle {
+      display: inline-flex; align-items: center; justify-content: center;
+      background: transparent; border: none; color: var(--text2);
+      font-family: inherit; font-size: .72rem;
+      padding: 6px 8px; border-radius: 6px; cursor: pointer;
+    }
+    .map-layer-ctrl:not(.collapsed) .map-layer-toggle { color: var(--text); background: var(--surface2); }
+    .map-layer-btns { max-width: min(78vw, 320px); }
+    .layer-btn { padding: 6px 8px; font-size: .7rem; }
+
+    #panel-scrim {
+      display: block; position: absolute; inset: 0; z-index: 650;
+      background: rgba(0,0,0,.5);
+      opacity: 0; pointer-events: none;
+      transition: opacity .25s ease;
+    }
+    body.list-open #panel-scrim { opacity: 1; pointer-events: auto; }
   }
 </style>
 </head>
@@ -638,7 +735,8 @@
   <!-- Map -->
   <div id="map">
     <div class="map-layer-ctrl" role="group" aria-label="בחירת מפת בסיס">
-      <div class="map-layer-btns">
+      <button class="map-layer-toggle" id="map-layer-toggle" type="button" aria-expanded="true" aria-controls="map-layer-btns">🗺 שכבות מפה</button>
+      <div class="map-layer-btns" id="map-layer-btns">
         <button class="layer-btn active" data-layer="hybrid" aria-pressed="true" title="תצלום לוויין ESRI עם שמות ערים, גבולות, כבישים ורחובות">🛰 לוויין + שמות</button>
         <button class="layer-btn" data-layer="sat" aria-pressed="false" title="תצלום לוויין ESRI נקי ללא תוויות">🛰 לוויין</button>
         <button class="layer-btn" data-layer="blend" aria-pressed="false" title="שכבת מפה על גבי תצלום לוויין עם שליטה ברמת השקיפות">🌓 שילוב מפה</button>
@@ -655,10 +753,14 @@
     </div>
   </div>
 
+  <!-- Mobile scrim: closes the list when tapping the map -->
+  <div id="panel-scrim" aria-hidden="true"></div>
+
   <!-- Detail panel -->
   <div id="detail">
     <div class="detail-topbar">
       <h3 id="detail-name">—</h3>
+      <button class="detail-controls-btn" id="detail-controls-btn" type="button" aria-label="הסתרה או הצגה של בקרות התמונה" aria-expanded="true" aria-controls="detail-blend-bar">⚙</button>
       <button class="detail-close" id="detail-close">✕</button>
     </div>
 
@@ -1258,6 +1360,9 @@ function updateStats() {
 function select(idx) {
   selectedIdx = idx;
   const s = filtered[idx];
+
+  // On phones the list is an overlay — get it out of the way of the detail view.
+  if (mobileQuery.matches) setListOpen(false);
 
   // List highlight
   document.querySelectorAll('.list-item').forEach(el =>
@@ -2627,9 +2732,49 @@ document.getElementById('detail').addEventListener('transitionend', e => {
 document.getElementById('btn-prev').addEventListener('click', () => { if (selectedIdx > 0) select(selectedIdx - 1); });
 document.getElementById('btn-next').addEventListener('click', () => { if (selectedIdx < filtered.length - 1) select(selectedIdx + 1); });
 
-document.getElementById('toggle-sidebar-btn').addEventListener('click', () => {
-  document.getElementById('sidebar').classList.toggle('collapsed');
+// ── Mobile panels ────────────────────────────────────────────────────────────
+const mobileQuery    = window.matchMedia('(max-width: 800px)');
+const sidebarEl      = document.getElementById('sidebar');
+const sidebarBtn     = document.getElementById('toggle-sidebar-btn');
+const layerToggleBtn = document.getElementById('map-layer-toggle');
+
+function setListOpen(open) {
+  sidebarEl.classList.toggle('collapsed', !open);
+  document.body.classList.toggle('list-open', open);
+  sidebarBtn.setAttribute('aria-expanded', String(open));
+}
+function setLayersOpen(open) {
+  layerCtrl.classList.toggle('collapsed', !open);
+  layerToggleBtn.setAttribute('aria-expanded', String(open));
+}
+function syncMobileUI() {
+  setListOpen(!mobileQuery.matches);
+  setLayersOpen(!mobileQuery.matches);
+}
+syncMobileUI();
+mobileQuery.addEventListener('change', syncMobileUI);
+
+sidebarBtn.addEventListener('click', () => {
+  // From the detail view, "רשימה" should go back to the list, not open it behind the panel.
+  if (mobileQuery.matches && document.getElementById('detail').classList.contains('visible')) {
+    document.getElementById('detail-close').click();
+  }
+  setListOpen(sidebarEl.classList.contains('collapsed'));
 });
+document.getElementById('panel-scrim').addEventListener('click', () => setListOpen(false));
+layerToggleBtn.addEventListener('click', () => setLayersOpen(layerCtrl.classList.contains('collapsed')));
+
+const detailEl = document.getElementById('detail');
+const controlsBtn = document.getElementById('detail-controls-btn');
+controlsBtn.addEventListener('click', () => {
+  const hidden = detailEl.classList.toggle('controls-hidden');
+  controlsBtn.setAttribute('aria-expanded', String(!hidden));
+});
+// Short phones: start with the controls tucked away so the aerial image is usable.
+if (mobileQuery.matches && window.innerHeight < 700) {
+  detailEl.classList.add('controls-hidden');
+  controlsBtn.setAttribute('aria-expanded', 'false');
+}
 
 // Download composited canvas (satellite + optional map blend + optional direction arrow)
 document.getElementById('btn-download').addEventListener('click', () => {
