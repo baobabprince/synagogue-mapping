@@ -4,8 +4,15 @@ upload_to_supabase.py
 Compresses synagogue PNGs to JPEG (quality 85) and uploads them to
 Supabase Storage.  Skips files that are already uploaded.
 
+Three zoom levels (z11 1:2,000 / z12 1:1,000 / z13 1:500) are stored per
+synagogue.  z11 keeps the original keys (`<osm_id>.jpg`), higher levels use
+`_z12` / `_z13`.  data.json records every available URL in
+`supabase_url_zN` / `supabase_map_url_zN`, with `supabase_url` and
+`supabase_map_url` pointing at the highest available level.
+
 Usage:
     python src/upload_to_supabase.py
+    python src/upload_to_supabase.py --workers 10  # faster bulk upload
     python src/upload_to_supabase.py --overwrite   # replace existing files in bucket
 
 Environment variables (or edit the constants below):
@@ -26,7 +33,14 @@ from PIL import Image
 from tqdm import tqdm
 from pathlib import Path
 
-from utils import map_path_for, target_pixel_fraction
+from utils import (
+    GOVMAP_BASE_SAVE_ZOOM,
+    GOVMAP_SAVE_ZOOMS,
+    map_path_for,
+    paths_for_zoom_from_base,
+    target_pixel_fraction,
+    zoom_suffix,
+)
 
 # ── Config ────────────────────────────────────────────────────────────────────
 SUPABASE_URL  = os.environ.get("SUPABASE_URL",  "https://qqkfgkddxbdvqcrhnycp.supabase.co")
@@ -79,12 +93,35 @@ async def upload_one(
         log.error(f"Failed after 3 attempts: {osm_id} ({storage_key})")
         return {"osm_id": osm_id, "ok": False, "key": storage_key, "error": "max retries"}
 
-# ── Public URL helper ─────────────────────────────────────────────────────────
+# ── Public URL / key helpers ──────────────────────────────────────────────────
 def public_url(storage_key: str) -> str:
     return f"{SUPABASE_URL}/storage/v1/object/public/{BUCKET}/{storage_key}"
 
+
+def storage_keys_for(osm_id: str, zoom: int) -> tuple[str, str]:
+    """Return (satellite, map) Supabase keys for one saved zoom level.
+
+    z11 keeps the original unsuffixed keys; higher levels use `_zN`.
+    """
+    last_digit = osm_id[-1] if osm_id[-1].isdigit() else "0"
+    prefix = f"folder_{last_digit}/{osm_id}"
+    suffix = zoom_suffix(zoom)
+    return f"{prefix}{suffix}.jpg", f"{prefix}{suffix}_map.jpg"
+
+
+def _clean_path(val) -> str:
+    """Convert a CSV cell to a usable path string."""
+    if val is None or pd.isna(val):
+        return ""
+    s = str(val).strip()
+    return s if s and s.lower() != "nan" else ""
+
 # ── Main ──────────────────────────────────────────────────────────────────────
-async def main(overwrite: bool = False, osm_ids: list[str] | None = None):
+async def main(
+    overwrite: bool = False,
+    osm_ids: list[str] | None = None,
+    workers: int = MAX_WORKERS,
+):
     if not SUPABASE_KEY:
         print("ERROR: set SUPABASE_KEY environment variable", file=sys.stderr)
         sys.exit(1)
@@ -136,25 +173,30 @@ async def main(overwrite: bool = False, osm_ids: list[str] | None = None):
     tasks = []
     skipped_existing_govmap = 0
     for _, row in completed.iterrows():
-        img_path = str(row.get("image_path", ""))
-        if not img_path:
-            continue
-        osm_id     = str(row["osm_id"])
-        last_digit = osm_id[-1] if osm_id[-1].isdigit() else "0"
+        base_path = _clean_path(row.get("image_path"))
+        osm_id = str(row["osm_id"])
 
-        sat_full = IMAGES_ROOT / img_path
-        sat_key  = f"folder_{last_digit}/{osm_id}.jpg"
-        if sat_full.exists():
-            if overwrite or sat_key not in already_uploaded:
-                tasks.append((osm_id, sat_full, sat_key))
-            elif source_by_id.get(osm_id) == "govmap":
-                skipped_existing_govmap += 1
+        for z in GOVMAP_SAVE_ZOOMS:
+            sat_key, map_key = storage_keys_for(osm_id, z)
+            if z == GOVMAP_BASE_SAVE_ZOOM:
+                sat_rel = base_path
+            else:
+                sat_rel = _clean_path(row.get(f"image_path_z{z}"))
+                if not sat_rel and base_path:
+                    sat_rel = paths_for_zoom_from_base(base_path, z)[0]
+            if not sat_rel:
+                continue
+            sat_full = IMAGES_ROOT / sat_rel
 
-        map_rel  = map_path_for(img_path)
-        map_full = IMAGES_ROOT / map_rel
-        map_key  = f"folder_{last_digit}/{osm_id}_map.jpg"
-        if map_full.exists() and (overwrite or map_key not in already_uploaded):
-            tasks.append((osm_id, map_full, map_key))
+            if sat_full.exists():
+                if overwrite or sat_key not in already_uploaded:
+                    tasks.append((osm_id, sat_full, sat_key))
+                elif z == GOVMAP_BASE_SAVE_ZOOM and source_by_id.get(osm_id) == "govmap":
+                    skipped_existing_govmap += 1
+
+            map_full = IMAGES_ROOT / map_path_for(sat_rel)
+            if map_full.exists() and (overwrite or map_key not in already_uploaded):
+                tasks.append((osm_id, map_full, map_key))
 
     if skipped_existing_govmap:
         print(
@@ -167,8 +209,9 @@ async def main(overwrite: bool = False, osm_ids: list[str] | None = None):
     else:
         print(f"Files to upload: {len(tasks)}")
 
-    sem       = asyncio.Semaphore(MAX_WORKERS)
-    connector = aiohttp.TCPConnector(limit=MAX_WORKERS + 5, ttl_dns_cache=300)
+    max_workers = max(1, workers)
+    sem         = asyncio.Semaphore(max_workers)
+    connector   = aiohttp.TCPConnector(limit=max_workers + 5, ttl_dns_cache=300)
 
     results = {}
     async with aiohttp.ClientSession(connector=connector) as session:
@@ -193,46 +236,56 @@ async def main(overwrite: bool = False, osm_ids: list[str] | None = None):
     updated_sat = 0
     updated_map = 0
     for item in data:
-        osm_id     = str(item["osm_id"])
-        last_digit = osm_id[-1] if osm_id[-1].isdigit() else "0"
-        sat_key    = f"folder_{last_digit}/{osm_id}.jpg"
-        map_key    = f"folder_{last_digit}/{osm_id}_map.jpg"
-        sat_uploaded_now = sat_key in results and results[sat_key]["ok"]
-        map_uploaded_now = map_key in results and results[map_key]["ok"]
+        osm_id = str(item["osm_id"])
         is_govmap = source_by_id.get(osm_id) == "govmap"
-        # mark if newly uploaded OR was already there
-        if (sat_key in already_uploaded) or sat_uploaded_now:
-            item["supabase_url"] = public_url(sat_key)
+        already_govmap = str(item.get("image_source", "")).lower() == "govmap"
+        new_sat = False
+        new_govmap_sat = False
+        best_sat = None   # (zoom, url) — highest available level wins as default
+        best_map = None
+
+        for z in GOVMAP_SAVE_ZOOMS:
+            sat_key, map_key = storage_keys_for(osm_id, z)
+            sat_now = sat_key in results and results[sat_key]["ok"]
+            map_now = map_key in results and results[map_key]["ok"]
+            if (sat_key in already_uploaded) or sat_now:
+                url = public_url(sat_key)
+                item[f"supabase_url_z{z}"] = url
+                best_sat = (z, url)  # levels are ascending, so the last available is the max
+                if sat_now:
+                    new_sat = True
+                    if is_govmap:
+                        new_govmap_sat = True
+            if (map_key in already_uploaded) or map_now:
+                url = public_url(map_key)
+                item[f"supabase_map_url_z{z}"] = url
+                best_map = (z, url)
+
+        if best_sat:
+            # The default Supabase image is always the highest zoom available.
+            item["supabase_url"] = best_sat[1]
             item["status"] = "completed"
-            if sat_uploaded_now and is_govmap:
-                # Newly uploaded GovMap Playwright capture — centred on ITM (x, y).
+            if new_govmap_sat or already_govmap:
+                # GovMap Playwright captures are centred on ITM (x, y).
                 item["px"] = 0.5
                 item["py"] = 0.5
                 item["image_source"] = "govmap"
-            elif sat_uploaded_now:
+            elif new_sat:
                 # Newly uploaded stitched Web Mercator tile grid.
                 px, py = target_pixel_fraction(item["lat"], item["lon"])
                 item["px"] = round(px, 6)
                 item["py"] = round(py, 6)
                 item.pop("image_source", None)
-            elif item.get("image_source") == "govmap":
-                # Preserved GovMap entry already uploaded in a previous run.
-                item["px"] = 0.5
-                item["py"] = 0.5
-            else:
-                # Existing legacy stitched Web Mercator tile grid.
-                px, py = target_pixel_fraction(item["lat"], item["lon"])
-                item["px"] = round(px, 6)
-                item["py"] = round(py, 6)
             updated_sat += 1
-        if (map_key in already_uploaded) or map_uploaded_now:
-            item["supabase_map_url"] = public_url(map_key)
+        if best_map:
+            item["supabase_map_url"] = best_map[1]
             updated_map += 1
 
     with open(OUTPUT_CSV, "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False, separators=(",", ":"))
 
-    print(f"data.json updated: {updated_sat} supabase_url, {updated_map} supabase_map_url")
+    print(f"data.json updated: {updated_sat} supabase_url, {updated_map} supabase_map_url "
+          f"(default = highest saved zoom)")
 
 
 def cli():
@@ -248,8 +301,14 @@ def cli():
         default=None,
         help="Upload only specific osm_id (can be passed multiple times)",
     )
+    parser.add_argument(
+        "--workers", type=int, default=MAX_WORKERS,
+        help=f"Concurrent uploads (default {MAX_WORKERS})",
+    )
     args = parser.parse_args()
-    asyncio.run(main(overwrite=args.overwrite, osm_ids=args.osm_id))
+    if args.workers < 1:
+        parser.error("--workers must be at least 1")
+    asyncio.run(main(overwrite=args.overwrite, osm_ids=args.osm_id, workers=args.workers))
 
 
 if __name__ == "__main__":

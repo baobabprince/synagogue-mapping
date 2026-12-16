@@ -11,6 +11,7 @@ An interactive tool for mapping and visualizing synagogues across Israel, with d
 - 📊 **Data Tracking**: CSV-based progress tracking
 - 🎨 **Layer Control**: Toggle between satellite and map views with opacity control
 - 📐 **Direction deviation measurement**: Measure a building's facing direction against the Dome of the Rock azimuth, save measurements locally, and export them as CSV
+- 🔍 **Three saved zoom levels**: Each synagogue is captured at 1:2,000 (z11), 1:1,000 (z12) and 1:500 (z13); the saved-image view opens at 1:500 and the `+`/`−` buttons switch levels
 
 ## Project Structure
 
@@ -52,9 +53,31 @@ python src/downloader.py
 
 Options:
 - `--workers N`: Set number of concurrent workers (default: 20)
+- `--zooms 11,12,13`: Zoom levels to save (default; 1:2,000 / 1:1,000 / 1:500)
+- `--zoom 13`: Capture a single level instead (overrides `--zooms`)
 - `--reset`: Mark all synagogues as pending and re-download
 
-### 2. View Interactive Map
+Saved files use the original names for z11 (`<osm_id>_<name>.png`) and `_z12` / `_z13`
+suffixes for the higher levels; the companion map images add `_map` after that suffix.
+
+### 2. Upload to Supabase
+
+```bash
+export SUPABASE_KEY=<service-role-key>
+python src/upload_to_supabase.py               # uploads missing zoom variants
+python src/upload_to_supabase.py --workers 10  # faster bulk upload
+python src/upload_to_supabase.py --overwrite   # replace all existing keys
+```
+
+Each level is stored as `<osm_id>.jpg` (z11), `<osm_id>_z12.jpg` and `<osm_id>_z13.jpg`
+(with matching `_map.jpg` keys). `docs/data.json` records every available URL in
+`supabase_url_zN` / `supabase_map_url_zN`; `supabase_url` always points to the highest
+level available (1:500 when z13 was captured). The viewer opens saved images at that
+level and the `+` / `−` controls select the others. If a level is not available yet,
+the viewer falls back to the next lower level. Captured PNGs stay local / in Supabase
+(the `images/` directory is gitignored); the code and URL manifest are committed to GitHub.
+
+### 3. View Interactive Map
 
 Launch the web viewer:
 
@@ -79,8 +102,8 @@ Edit the following constants in the source files:
 
 - `TARGET_COORDS`: Reference point (default: Dome of the Rock)
 - `BOUNDING_BOX`: Geographic area for Overpass query
-- `ZOOM`: Tile zoom level (default: 17)
-- `GRID`: NxN tile grid size (default: 3×3)
+- `GOVMAP_SAVE_ZOOMS`: Saved GovMap levels in `src/utils.py` (default: 11, 12, 13 → 1:2,000 / 1:1,000 / 1:500)
+- `TILE_ZOOM` / `TILE_GRID`: Legacy ESRI tile geometry (17 / 3×3)
 
 ## Data Source
 

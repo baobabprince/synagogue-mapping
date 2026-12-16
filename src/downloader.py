@@ -22,7 +22,8 @@ Usage:
     python src/downloader.py                          # resume from tracking CSV
     python src/downloader.py --from-json docs/data.json --limit 3   # quick smoke test
     python src/downloader.py --reset --workers 4      # re-download all from GovMap
-    python src/downloader.py --zoom 12 --size 768     # 1:1,000 scale, 768x768 PNGs
+    python src/downloader.py --zooms 11,12,13         # save all three zoom levels (default)
+    python src/downloader.py --zoom 13 --size 768     # capture only 1:500, 768x768 PNGs
     python src/downloader.py --crop-margin 90         # symmetrical overscan crop
     python src/downloader.py --headed --osm-id 12345  # inspect single capture visually
 
@@ -52,16 +53,17 @@ from tqdm import tqdm
 from utils import (
     GOVMAP_BG_MAP,
     GOVMAP_BG_SAT,
-    GOVMAP_DEFAULT_ZOOM,
+    GOVMAP_BASE_SAVE_ZOOM,
     GOVMAP_MAX_ZOOM,
     GOVMAP_MIN_ZOOM,
     GOVMAP_SAT_FALLBACKS,
+    GOVMAP_SAVE_ZOOMS,
     OUTPUT_CSV,
     TARGET_COORDS,
     calculate_bearing,
     calculate_distance,
     govmap_embed_url,
-    image_paths_for,
+    image_paths_for_zoom,
     initialize_dataframe,
 )
 
@@ -125,7 +127,7 @@ class CaptureConfig:
     """Immutable runtime parameters shared across downloader workers."""
 
     workers: int = DEFAULT_WORKERS
-    zoom: int = GOVMAP_DEFAULT_ZOOM
+    zooms: tuple[int, ...] = GOVMAP_SAVE_ZOOMS
     size: int = DEFAULT_SIZE
     crop_margin: int = DEFAULT_CROP_MARGIN
     settle_ms: int = DEFAULT_SETTLE_MS
@@ -262,6 +264,9 @@ def ensure_tracking_columns(df: pd.DataFrame) -> pd.DataFrame:
         "image_path": "",
         "image_source": "",
     }
+    for z in GOVMAP_SAVE_ZOOMS:
+        if z != GOVMAP_BASE_SAVE_ZOOM:
+            defaults[f"image_path_z{z}"] = ""
     for col, default in defaults.items():
         if col not in df.columns:
             df[col] = default
@@ -303,12 +308,15 @@ def dataframe_from_json(json_path: str, csv_path: str = OUTPUT_CSV, reset: bool 
             captured = _clean_str(prev.get("last_captured_date"))
             err_msg  = _clean_str(prev.get("error_message"))
             img_path = _clean_str(prev.get("image_path"))
+            zoom_paths = {z: _clean_str(prev.get(f"image_path_z{z}"))
+                          for z in GOVMAP_SAVE_ZOOMS if z != GOVMAP_BASE_SAVE_ZOOM}
             img_src  = _clean_str(prev.get("image_source"))
         else:
             status = "pending"
             captured = ""
             err_msg = ""
             img_path = ""
+            zoom_paths = {z: "" for z in GOVMAP_SAVE_ZOOMS if z != GOVMAP_BASE_SAVE_ZOOM}
             img_src = ""
 
         az = item.get("azimuth_to_dome")
@@ -332,6 +340,8 @@ def dataframe_from_json(json_path: str, csv_path: str = OUTPUT_CSV, reset: bool 
             "last_captured_date": captured,
             "error_message": err_msg,
             "image_path": img_path,
+            **{f"image_path_z{z}": zoom_paths.get(z, "")
+               for z in GOVMAP_SAVE_ZOOMS if z != GOVMAP_BASE_SAVE_ZOOM},
             "image_source": img_src,
         })
 
@@ -485,6 +495,7 @@ async def _capture_aerial_with_fallback(
     osm_id: str,
     cfg: CaptureConfig,
     extra_settle: int,
+    zoom: int,
 ) -> tuple[bytes, int]:
     """
     Capture aerial imagery for ``(lat, lon)``, trying ``b=1`` (orthophoto) first
@@ -493,7 +504,7 @@ async def _capture_aerial_with_fallback(
     backgrounds = (GOVMAP_BG_SAT, *GOVMAP_SAT_FALLBACKS)
     last_exc: Exception | None = None
     for bg in backgrounds:
-        url = govmap_embed_url(lat, lon, background=bg, zoom=cfg.zoom)
+        url = govmap_embed_url(lat, lon, background=bg, zoom=zoom)
         try:
             if page_holder[0] is None:
                 page_holder[0] = await _new_worker_page(context, cfg)
@@ -527,77 +538,87 @@ async def download_synagogue_pair(
     cfg: CaptureConfig,
 ) -> dict[str, Any]:
     """
-    Capture the GovMap aerial (``b=1``, with fallback to ``b=3`` CIR / ``b=40`` sebe)
-    and ``b=0`` (streets/buildings) PNG pair for one synagogue.
+    Capture one aerial + streets/buildings pair per saved zoom level for a
+    synagogue.  All levels are captured before anything is written, so a
+    partial failure never replaces a previously good image.
     """
     osm_id = str(row["osm_id"])
     name   = str(row.get("name", "ללא שם") or "ללא שם")
     lat    = float(row["lat"])
     lon    = float(row["lon"])
 
-    sat_path, map_path = image_paths_for(osm_id, name)
-    map_url = govmap_embed_url(lat, lon, background=GOVMAP_BG_MAP, zoom=cfg.zoom)
+    captured: list[tuple[str, str, bytes, bytes | None]] = []
+    paths_by_zoom: dict[int, tuple[str, str]] = {}
+    for z in cfg.zooms:
+        sat_path, map_path = image_paths_for_zoom(osm_id, name, z)
+        paths_by_zoom[z] = (sat_path, map_path)
+        map_url = govmap_embed_url(lat, lon, background=GOVMAP_BG_MAP, zoom=z)
 
-    last_err: Exception | None = None
-    for attempt in range(max(1, cfg.retries)):
-        try:
-            extra_settle = attempt * 600
-            sat_png, used_bg = await _capture_aerial_with_fallback(
-                context, page_holder, lat, lon, osm_id, cfg, extra_settle
-            )
-
-            map_png: bytes | None = None
-            if cfg.save_both:
-                if cfg.delay_sec > 0:
-                    await asyncio.sleep(min(cfg.delay_sec, 0.5))
-                if page_holder[0] is None:
-                    page_holder[0] = await _new_worker_page(context, cfg)
-                map_png = await capture_govmap_layer(
-                    page_holder[0], map_url, cfg, extra_settle_ms=extra_settle
+        last_err: Exception | None = None
+        for attempt in range(max(1, cfg.retries)):
+            try:
+                extra_settle = attempt * 600
+                sat_png, used_bg = await _capture_aerial_with_fallback(
+                    context, page_holder, lat, lon, osm_id, cfg, extra_settle, z
                 )
-                if map_png == sat_png:
-                    raise ValueError(f"Captured b={used_bg} and b=0 screenshots are byte-identical (possible error page)")
 
-            # Write both only after both succeeded and passed validation
-            write_bytes_atomic(sat_path, sat_png)
-            if map_png is not None:
-                write_bytes_atomic(map_path, map_png)
+                map_png: bytes | None = None
+                if cfg.save_both:
+                    if cfg.delay_sec > 0:
+                        await asyncio.sleep(min(cfg.delay_sec, 0.5))
+                    if page_holder[0] is None:
+                        page_holder[0] = await _new_worker_page(context, cfg)
+                    map_png = await capture_govmap_layer(
+                        page_holder[0], map_url, cfg, extra_settle_ms=extra_settle
+                    )
+                    if map_png == sat_png:
+                        raise ValueError(
+                            f"Captured b={used_bg} and b=0 screenshots are byte-identical (possible error page)"
+                        )
 
+                captured.append((sat_path, map_path, sat_png, map_png))
+                break
+            except Exception as exc:
+                last_err = exc
+                logging.warning(f"Attempt {attempt + 1}/{cfg.retries} failed for {osm_id} z={z}: {exc}")
+                # Recreate page on failure so a stuck/crashed SPA tab never poisons retries
+                if page_holder[0] is not None:
+                    try:
+                        await page_holder[0].close()
+                    except Exception:
+                        pass
+                    page_holder[0] = None
+                if attempt + 1 < cfg.retries:
+                    await asyncio.sleep(1.5 * (attempt + 1))
+
+        if len(captured) < len(paths_by_zoom):
+            err_str = str(last_err) if last_err else "Unknown capture error"
+            logging.error(f"Failed {osm_id} at z={z}: {err_str}")
             return {
                 "osm_id": osm_id,
-                "success": True,
-                "image_path": sat_path,
-                "image_source": "govmap",
-                "error_message": "",
+                "success": False,
+                "image_path": "",
+                "image_source": "",
+                "error_message": f"z={z}: {err_str}",
             }
-        except Exception as exc:
-            last_err = exc
-            logging.warning(f"Attempt {attempt + 1}/{cfg.retries} failed for {osm_id}: {exc}")
-            # Recreate page on failure so a stuck/crashed SPA tab never poisons retries
-            if page_holder[0] is not None:
-                try:
-                    await page_holder[0].close()
-                except Exception:
-                    pass
-                page_holder[0] = None
-            if attempt + 1 < cfg.retries:
-                await asyncio.sleep(1.5 * (attempt + 1))
 
-    # Clean up any leftover files for this failed capture
-    for p in (sat_path, map_path):
-        if os.path.exists(p):
-            try:
-                os.remove(p)
-            except OSError:
-                pass
-    err_str = str(last_err) if last_err else "Unknown capture error"
-    logging.error(f"Failed {osm_id}: {err_str}")
+    # Every requested level passed validation — commit them together.
+    for sat_path, map_path, sat_png, map_png in captured:
+        write_bytes_atomic(sat_path, sat_png)
+        if map_png is not None:
+            write_bytes_atomic(map_path, map_png)
+
+    zoom_paths = {z: pair[0] for z, pair in paths_by_zoom.items()}
+    # When capturing a single non-base level (e.g. --zoom 13), keep its suffix
+    # so it is never mistaken for the base z11 image by the uploader.
+    base_path = zoom_paths.get(GOVMAP_BASE_SAVE_ZOOM, zoom_paths[max(zoom_paths)])
     return {
         "osm_id": osm_id,
-        "success": False,
-        "image_path": "",
-        "image_source": "",
-        "error_message": err_str,
+        "success": True,
+        "image_path": base_path,
+        "paths_by_zoom": zoom_paths,
+        "image_source": "govmap",
+        "error_message": "",
     }
 
 
@@ -622,6 +643,9 @@ async def run(
             df["last_captured_date"] = ""
             df["error_message"] = ""
             df["image_path"] = ""
+            for z in GOVMAP_SAVE_ZOOMS:
+                if z != GOVMAP_BASE_SAVE_ZOOM:
+                    df[f"image_path_z{z}"] = ""
             df["image_source"] = ""
             df.to_csv(csv_path, index=False, encoding="utf-8-sig")
             print("Reset: all rows marked pending.")
@@ -640,9 +664,10 @@ async def run(
         return df
 
     layers_desc = "b=1 (aerial) + b=0 (streets/buildings)" if cfg.save_both else "b=1 (aerial) only"
+    zooms_desc  = ", ".join(f"z{z}" for z in cfg.zooms)
     print(
         f"Total: {len(df)} | To capture: {len(pending)} | Workers: {cfg.workers} | "
-        f"Zoom: {cfg.zoom} | Size: {cfg.size}x{cfg.size} (crop margin {cfg.crop_margin}px) | "
+        f"Zooms: {zooms_desc} | Size: {cfg.size}x{cfg.size} (crop margin {cfg.crop_margin}px) | "
         f"Layers: {layers_desc}"
     )
 
@@ -704,13 +729,19 @@ async def run(
                             df.at[idx, "status"]             = "completed"
                             df.at[idx, "last_captured_date"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
                             df.at[idx, "error_message"]      = ""
-                            df.at[idx, "image_path"]         = res["image_path"]
+                            df.at[idx, "image_path"]         = ""
+                            for z, path in res.get("paths_by_zoom", {}).items():
+                                col = "image_path" if z == GOVMAP_BASE_SAVE_ZOOM else f"image_path_z{z}"
+                                df.at[idx, col] = path
                             df.at[idx, "image_source"]       = res["image_source"]
                             succeeded += 1
                         else:
                             df.at[idx, "status"]             = "failed"
                             df.at[idx, "error_message"]      = res["error_message"]
                             df.at[idx, "image_path"]         = ""
+                            for z in GOVMAP_SAVE_ZOOMS:
+                                if z != GOVMAP_BASE_SAVE_ZOOM:
+                                    df.at[idx, f"image_path_z{z}"] = ""
                             df.at[idx, "image_source"]       = ""
                             failed += 1
 
@@ -767,8 +798,12 @@ def build_parser() -> argparse.ArgumentParser:
         help=f"Concurrent Chromium pages (default {DEFAULT_WORKERS})",
     )
     parser.add_argument(
-        "--zoom", type=int, default=GOVMAP_DEFAULT_ZOOM,
-        help=f"GovMap zoom level {GOVMAP_MIN_ZOOM}–{GOVMAP_MAX_ZOOM} (default {GOVMAP_DEFAULT_ZOOM} = 1:2,000)",
+        "--zooms", default=None,
+        help=f"Comma-separated GovMap zoom levels to save (default {','.join(map(str, GOVMAP_SAVE_ZOOMS))}: 1:2,000 / 1:1,000 / 1:500)",
+    )
+    parser.add_argument(
+        "--zoom", type=int, default=None,
+        help=f"Capture a single zoom level {GOVMAP_MIN_ZOOM}–{GOVMAP_MAX_ZOOM} (overrides --zooms)",
     )
     parser.add_argument(
         "--size", type=int, default=DEFAULT_SIZE,
@@ -789,6 +824,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--retries", type=int, default=DEFAULT_RETRIES,
         help=f"Retry attempts per synagogue (default {DEFAULT_RETRIES})",
+    )
+    parser.add_argument(
+        "--min-lap-var", type=float, default=MIN_LAPLACIAN_VAR,
+        help=f"Sharpness floor for aerial frames; lower it to recover valid low-texture 1:500 imagery (default {MIN_LAPLACIAN_VAR})",
     )
     parser.add_argument(
         "--delay", type=float, default=DEFAULT_DELAY_SEC,
@@ -829,20 +868,36 @@ def main() -> None:
     parser = build_parser()
     args = parser.parse_args()
 
-    if not (GOVMAP_MIN_ZOOM <= args.zoom <= GOVMAP_MAX_ZOOM):
-        parser.error(f"--zoom must be between {GOVMAP_MIN_ZOOM} and {GOVMAP_MAX_ZOOM}")
+    if args.zooms:
+        try:
+            zooms = tuple(int(x.strip()) for x in args.zooms.split(",") if x.strip())
+        except ValueError:
+            parser.error("--zooms must be comma-separated integers, e.g. 11,12,13")
+    elif args.zoom is not None:
+        zooms = (args.zoom,)
+    else:
+        zooms = GOVMAP_SAVE_ZOOMS
+    if not zooms:
+        parser.error("at least one zoom level is required")
+    for z in zooms:
+        if not (GOVMAP_MIN_ZOOM <= z <= GOVMAP_MAX_ZOOM):
+            parser.error(f"zoom must be between {GOVMAP_MIN_ZOOM} and {GOVMAP_MAX_ZOOM} (got {z})")
     if args.size < 128:
         parser.error("--size must be at least 128")
     if args.crop_margin < 0:
         parser.error("--crop-margin cannot be negative")
+    if args.min_lap_var < 0:
+        parser.error("--min-lap-var cannot be negative")
     if args.workers < 1:
         parser.error("--workers must be at least 1")
+    global MIN_LAPLACIAN_VAR
+    MIN_LAPLACIAN_VAR = args.min_lap_var
     if args.from_json and not Path(args.from_json).is_file():
         parser.error(f"--from-json file not found: {args.from_json}")
 
     cfg = CaptureConfig(
         workers=args.workers,
-        zoom=args.zoom,
+        zooms=zooms,
         size=args.size,
         crop_margin=args.crop_margin,
         settle_ms=args.settle_ms,

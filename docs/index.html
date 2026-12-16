@@ -687,7 +687,7 @@
       <canvas id="measure-canvas" aria-label="סימון שתי נקודות למדידת כיוון בתמונה השמורה"></canvas>
       <div class="govmap-zoom-ctrl hidden" id="govmap-zoom-ctrl" role="group" aria-label="זום מסונכרן ב-GovMap">
         <button type="button" id="govmap-zoom-in" title="התקרב (מסונכרן לשתי שכבות GovMap)" aria-label="התקרב ב-GovMap">+</button>
-        <span id="govmap-scale-label" title="קנה מידה GovMap (רשת ישראל ITM EPSG:2039)">1:2,000</span>
+        <span id="govmap-scale-label" title="קנה מידה GovMap (רשת ישראל ITM EPSG:2039)">1:500</span>
         <button type="button" id="govmap-zoom-out" title="התרחק (מסונכרן לשתי שכבות GovMap)" aria-label="התרחק ב-GovMap">−</button>
       </div>
       <div class="govmap-sync-badge hidden" id="govmap-sync-badge" title="שכבת רחובות ומבנים (b=0) ושכבת תצלום אוויר (b=1) של GovMap נעולות ומסונכרנות ברשת ישראל ITM (EPSG:2039)">
@@ -798,7 +798,8 @@ const TILE_GRID = 3;
 // Verified live GovMap embed zoom levels (identical scales for b=0 and b=1).
 const GOVMAP_MIN_ZOOM     = 8;
 const GOVMAP_MAX_ZOOM     = 13;
-const GOVMAP_DEFAULT_ZOOM = 11; // 1:2,000 (~220 m across on a 420 px panel)
+const GOVMAP_SAVE_ZOOMS   = [11, 12, 13]; // 1:2,000 / 1:1,000 / 1:500
+const GOVMAP_DEFAULT_ZOOM = 13; // 1:500 — default saved image and live GovMap view
 const GOVMAP_BG_MAP       = 0;  // רחובות ומבנים (streets & buildings)
 const GOVMAP_BG_SAT       = 1;  // תצלום אוויר (aerial orthophoto)
 const GOVMAP_SCALES = {
@@ -985,7 +986,7 @@ function syncMeasurementButton() {
   const btn = document.getElementById('measure-start-btn');
   if (!btn) return;
   const s = selectedIdx === null ? null : filtered[selectedIdx];
-  const ready = !!s && detailDisplayMode === 'canvas' && imageCache.has(s.osm_id);
+  const ready = !!s && detailDisplayMode === 'canvas' && imageCache.has(imageCacheKey(s));
   btn.disabled = !ready && !measuringAngle;
   btn.title = detailDisplayMode === 'canvas'
     ? (ready ? 'סמן שתי נקודות על התמונה השמורה כדי להגדיר קו וכיוון' : 'ממתין לטעינת התמונה השמורה')
@@ -1055,7 +1056,7 @@ function renderMeasurement() {
   }
   const s = filtered[selectedIdx];
   const record = angleMeasurements[measurementKey(s)];
-  const img = imageCache.get(s.osm_id);
+  const img = imageCache.get(imageCacheKey(s));
   if (removeBtn) removeBtn.disabled = !record;
   if (img) drawMeasurement(s, img, record);
   else clearCanvas(measureCanvas);
@@ -1077,7 +1078,7 @@ function startAngleMeasurement() {
     return;
   }
   const s = filtered[selectedIdx];
-  if (!imageCache.has(s.osm_id)) {
+  if (!imageCache.has(imageCacheKey(s))) {
     setMeasurementMessage('התמונה השמורה עדיין נטענת. נסה שוב בעוד רגע.', true);
     return;
   }
@@ -1384,6 +1385,36 @@ function clampGovmapZoom(z) {
   return Math.max(GOVMAP_MIN_ZOOM, Math.min(GOVMAP_MAX_ZOOM, Math.round(Number(z) || GOVMAP_DEFAULT_ZOOM)));
 }
 
+// Saved images exist only at GOVMAP_SAVE_ZOOMS; live GovMap has a wider range.
+function clampSavedZoom(z) {
+  const n = Math.round(Number(z) || GOVMAP_DEFAULT_ZOOM);
+  return Math.max(GOVMAP_SAVE_ZOOMS[0],
+                  Math.min(GOVMAP_SAVE_ZOOMS[GOVMAP_SAVE_ZOOMS.length - 1], n));
+}
+function savedZoom() {
+  return detailDisplayMode === 'canvas' ? clampSavedZoom(govmapZoom) : govmapZoom;
+}
+function zoomHasSavedImage(s, z) {
+  if (!s) return false;
+  const local = z === GOVMAP_SAVE_ZOOMS[0] ? s.image_path : s[`image_path_z${z}`];
+  const remote = z === GOVMAP_SAVE_ZOOMS[0]
+    ? (s[`supabase_url_z${z}`] || s.supabase_url)
+    : s[`supabase_url_z${z}`];
+  return !!(local || remote);
+}
+// Fall back to the next lower saved level when a synagogue has no image at
+// the selected zoom (e.g. before a bulk Supabase upload finishes).
+function resolvedSavedZoom(s) {
+  const requested = clampSavedZoom(govmapZoom);
+  let fallback = null;
+  for (const z of GOVMAP_SAVE_ZOOMS) {
+    if (z > requested) break;
+    if (zoomHasSavedImage(s, z)) fallback = z;
+    if (z === requested && fallback === z) return z;
+  }
+  return fallback === null ? requested : fallback;
+}
+
 function govmapEmbedUrl(s, bg, zoom = govmapZoom) {
   const { x, y } = wgs84ToItm(s.lat, s.lon);
   const z = clampGovmapZoom(zoom);
@@ -1407,9 +1438,10 @@ function updateGovmapPortalLink(s) {
 // ── Image / GovMap display ────────────────────────────────────────────────────
 //
 //  Default mode (`canvas`, "תמונה"):
-//    • Base satellite: local /img/<path> (when served by src/server.py) → s.supabase_url
-//      (tried with CORS first so PNG download works, falling back to non-CORS if needed)
-//    • Companion map:  local _map image → s.supabase_map_url (never ESRI tiles);
+//    • Base satellite: local /img/<path> (when served by src/server.py) →
+//      s.supabase_url_zN (or legacy s.supabase_url at z11); CORS is tried first
+//      so PNG download works, falling back to non-CORS if needed
+//    • Companion map:  local _map image → s.supabase_map_url_zN (never ESRI tiles);
 //      if unavailable when the user requests blending, switches to GovMap.
 //
 //  Live mode (`govmap`):
@@ -1428,8 +1460,12 @@ const detailMapAttrib = document.getElementById('detail-map-attrib');
 const govmapZoomCtrl  = document.getElementById('govmap-zoom-ctrl');
 const govmapSyncBadge = document.getElementById('govmap-sync-badge');
 
-// Cache: osm_id → decoded <img> (raw, un-centred tile grid for saved canvas mode)
+// Cache: <osm_id>:<zoom> → decoded <img> (raw, un-centred image for saved mode)
 const imageCache   = new Map();
+function imageCacheKey(s) {
+  const id = typeof s === 'string' ? s : (s && s.osm_id);
+  return `${id}:${savedZoom()}`;
+}
 // Cache for direct pre-rendered companion _map images (bounded LRU)
 const mapGridCache = new Map();   // `url:...` → { drawable, tainted, attribution, attribHref, complete }
 const MAX_MAP_GRID_CACHE = 80;
@@ -1469,13 +1505,17 @@ function localImgUrl(rel) {
 
 function savedImageUrls(s) {
   if (!s) return [];
+  const z = resolvedSavedZoom(s);
   const urls = [];
-  if (location.protocol !== 'file:' && s.image_path) {
-    urls.push(localImgUrl(s.image_path));
+  const localRel = z === GOVMAP_SAVE_ZOOMS[0] ? s.image_path : s[`image_path_z${z}`];
+  if (location.protocol !== 'file:' && localRel) {
+    urls.push(localImgUrl(localRel));
   }
-  if (s.supabase_url) {
-    urls.push(s.supabase_url);
-  }
+  // Legacy data.json entries have only the unsuffixed supabase_url (z11).
+  const zoomUrl = z === GOVMAP_SAVE_ZOOMS[0]
+    ? (s[`supabase_url_z${z}`] || s.supabase_url)
+    : s[`supabase_url_z${z}`];
+  if (zoomUrl && !urls.includes(zoomUrl)) urls.push(zoomUrl);
   return urls;
 }
 
@@ -1501,8 +1541,10 @@ function mapDirectUrls(s) {
   const defaultAttrib = isGovmap ? '© המרכז למיפוי ישראל (GovMap)' : 'מפה שמורה (_map)';
   const defaultHref   = isGovmap ? 'https://www.govmap.gov.il/' : 'https://www.openstreetmap.org/copyright';
   const urls = [];
+  const z = resolvedSavedZoom(s);
   if (location.protocol !== 'file:') {
-    const rel = s.map_image_path || deriveMapPath(s.image_path);
+    const satRel = z === GOVMAP_SAVE_ZOOMS[0] ? s.image_path : s[`image_path_z${z}`];
+    const rel = s[`map_image_path_z${z}`] || (satRel && deriveMapPath(satRel));
     if (rel) {
       urls.push({
         url: localImgUrl(rel),
@@ -1511,9 +1553,11 @@ function mapDirectUrls(s) {
       });
     }
   }
-  if (s.supabase_map_url) {
+  const zoomUrl = s[`supabase_map_url_z${z}`]
+    || (z === GOVMAP_SAVE_ZOOMS[0] ? s.supabase_map_url : '');
+  if (zoomUrl) {
     urls.push({
-      url: s.supabase_map_url,
+      url: zoomUrl,
       attribution: defaultAttrib,
       attribHref: defaultHref,
     });
@@ -1586,13 +1630,25 @@ function setLoadingOverlay(visible, text = '') {
   if (el) el.classList.toggle('hidden', !visible);
 }
 
-function updateGovmapZoomUi() {
+function updateGovmapZoomUi(s = null) {
   const scaleEl = document.getElementById('govmap-scale-label');
   const inBtn   = document.getElementById('govmap-zoom-in');
   const outBtn  = document.getElementById('govmap-zoom-out');
-  if (scaleEl) scaleEl.textContent = GOVMAP_SCALES[govmapZoom] || `z=${govmapZoom}`;
-  if (inBtn)   inBtn.disabled  = govmapZoom >= GOVMAP_MAX_ZOOM;
-  if (outBtn)  outBtn.disabled = govmapZoom <= GOVMAP_MIN_ZOOM;
+  const isCanvas = detailDisplayMode === 'canvas';
+  const z = isCanvas
+    ? (s ? resolvedSavedZoom(s) : savedZoom())
+    : govmapZoom;
+  if (scaleEl) scaleEl.textContent = GOVMAP_SCALES[z] || `z=${z}`;
+  // In saved-image mode only the three captured levels are meaningful.
+  if (inBtn)   inBtn.disabled  = isCanvas
+    ? savedZoom() >= GOVMAP_SAVE_ZOOMS[GOVMAP_SAVE_ZOOMS.length - 1]
+    : govmapZoom >= GOVMAP_MAX_ZOOM;
+  if (outBtn)  outBtn.disabled = isCanvas
+    ? savedZoom() <= GOVMAP_SAVE_ZOOMS[0]
+    : govmapZoom <= GOVMAP_MIN_ZOOM;
+  govmapZoomCtrl.title = isCanvas
+    ? 'זום התמונה השמורה (1:500 / 1:1,000 / 1:2,000)'
+    : 'זום מסונכרן ב-GovMap';
 }
 
 function clearGovmapTimers() {
@@ -1627,8 +1683,10 @@ function setDetailDisplayMode(mode, s = null) {
   detailDisplayMode = mode === 'canvas' ? 'canvas' : 'govmap';
   const isCanvas = detailDisplayMode === 'canvas';
   if (!isCanvas && measuringAngle) stopAngleMeasurement();
+  if (isCanvas) govmapZoom = clampSavedZoom(govmapZoom);
   imgCanvas.style.display = isCanvas ? 'block' : 'none';
-  govmapZoomCtrl.classList.toggle('hidden', isCanvas);
+  // The +/- control selects a saved zoom level in canvas mode too.
+  govmapZoomCtrl.classList.remove('hidden');
   govmapSyncBadge.classList.toggle('hidden', isCanvas);
   if (isCanvas) {
     resetGovmapFrames({ unload: true });
@@ -1639,7 +1697,6 @@ function setDetailDisplayMode(mode, s = null) {
     clearCanvas(imgCanvas);
     clearCanvas(mapCanvas);
     clearCanvas(measureCanvas);
-    updateGovmapZoomUi();
   }
 
   const centerInput = document.getElementById('center-toggle');
@@ -1653,8 +1710,9 @@ function setDetailDisplayMode(mode, s = null) {
   }
 
   const target = s || (selectedIdx !== null ? filtered[selectedIdx] : null);
+  updateGovmapZoomUi(target);
   const dlBtn = document.getElementById('btn-download');
-  dlBtn.disabled = !isCanvas || !target || !imageCache.has(target.osm_id);
+  dlBtn.disabled = !isCanvas || !target || !imageCache.has(imageCacheKey(target));
   dlBtn.title = isCanvas
     ? 'הורדת התמונה המוצגת (כולל שכבת מפה שמורה וחץ)'
     : 'הורדת PNG זמינה במצב "תמונה" (מגבלת cross-origin של GovMap)';
@@ -1719,7 +1777,7 @@ function syncDetailMapVisibility() {
   const hasMap = alpha > 0
     && currentMapEntry
     && currentMapEntry.drawable
-    && imageCache.has(currentMapEntry.osmId);
+    && imageCache.has(imageCacheKey(currentMapEntry.osmId));
   if (hasMap) {
     mapCanvas.style.display = 'block';
     mapCanvas.style.opacity = String(alpha);
@@ -1814,15 +1872,23 @@ function setDetailMapOpacity(pct) {
 }
 
 function setGovmapZoom(nextZoom) {
-  const clamped = clampGovmapZoom(nextZoom);
+  const clamped = detailDisplayMode === 'canvas'
+    ? clampSavedZoom(nextZoom)
+    : clampGovmapZoom(nextZoom);
   if (clamped === govmapZoom) return;
   govmapZoom = clamped;
-  updateGovmapZoomUi();
-  if (selectedIdx === null) return;
+  if (selectedIdx === null) {
+    updateGovmapZoomUi();
+    return;
+  }
   const s = filtered[selectedIdx];
+  updateGovmapZoomUi(s);
   updateGovmapPortalLink(s);
   if (detailDisplayMode === 'govmap') {
     loadGovmapDual(s, { showSpinner: true });
+  } else {
+    // Saved-image mode: load the same synagogue at the newly selected level.
+    loadImage(s);
   }
 }
 
@@ -1966,7 +2032,7 @@ async function loadCanvasImage(s, urls, { explicit = false } = {}) {
   sizeCanvas(imgCanvas);
   sizeCanvas(arrCanvas);
 
-  const cached = imageCache.get(s.osm_id);
+  const cached = imageCache.get(imageCacheKey(s));
   if (cached) {
     canvasLoadFailedOsmId = null;
     const p = renderImage(s, cached);
@@ -2005,7 +2071,7 @@ async function loadCanvasImage(s, urls, { explicit = false } = {}) {
 
   if (loadedImg) {
     canvasLoadFailedOsmId = null;
-    imageCache.set(s.osm_id, loadedImg);
+    imageCache.set(imageCacheKey(s), loadedImg);
     const p = renderImage(s, loadedImg);
     renderMeasurement();
     setLoadingOverlay(false);
@@ -2096,7 +2162,7 @@ function applyLoadedMap(s, grid, entry, precomputedPlacement = null) {
     attribHref: entry.attribHref,
     complete: !!entry.complete,
   };
-  const satImg = imageCache.get(s.osm_id);
+  const satImg = imageCache.get(imageCacheKey(s));
   if (satImg) {
     renderMapImage(s, satImg, currentMapEntry.drawable, precomputedPlacement);
   }
@@ -2112,7 +2178,7 @@ function requestDetailMapForCurrent({ allowGovmapFallback = false } = {}) {
     }
     return;
   }
-  const satImg = imageCache.get(s.osm_id);
+  const satImg = imageCache.get(imageCacheKey(s));
   const grid = satImg ? gridFor(satImg) : TILE_GRID;
   ensureDetailMap(s, grid, null, { allowGovmapFallback });
 }
@@ -2128,7 +2194,7 @@ function fallbackCanvasToSatOnly(notice) {
 async function ensureDetailMap(s, grid = TILE_GRID, precomputedPlacement = null, { allowGovmapFallback = false } = {}) {
   const key = `${s.osm_id}:${grid}`;
   if (currentMapEntry && currentMapEntry.osmId === s.osm_id && currentMapEntry.grid === grid && currentMapEntry.complete) {
-    const satImg = imageCache.get(s.osm_id);
+    const satImg = imageCache.get(imageCacheKey(s));
     if (satImg) renderMapImage(s, satImg, currentMapEntry.drawable, precomputedPlacement);
     syncDetailMapVisibility();
     return;
@@ -2451,7 +2517,7 @@ function redrawArrow() {
   const s = filtered[selectedIdx];
   if (detailDisplayMode === 'canvas') {
     // Re-draw from cached bitmaps so satellite & map stay aligned on resize / re-centre
-    const img = imageCache.get(s.osm_id);
+    const img = imageCache.get(imageCacheKey(s));
     if (img) {
       const p = renderImage(s, img);
       if (currentMapEntry && currentMapEntry.osmId === s.osm_id && currentMapEntry.drawable) {
@@ -2601,7 +2667,7 @@ measureCanvas.addEventListener('pointerdown', event => {
   const x = (event.clientX - rect.left) * (measureCanvas.width / rect.width);
   const y = (event.clientY - rect.top) * (measureCanvas.height / rect.height);
   const s = filtered[selectedIdx];
-  const img = imageCache.get(s.osm_id);
+  const img = imageCache.get(imageCacheKey(s));
   if (!img) return;
   const point = imagePointFraction(s, img, x, y);
   if (!point) {

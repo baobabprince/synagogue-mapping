@@ -33,6 +33,8 @@ from http.server import HTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
 from urllib.parse import unquote
 
+from utils import GOVMAP_BASE_SAVE_ZOOM, GOVMAP_SAVE_ZOOMS
+
 # Project root is one level up from src/
 PROJECT_ROOT = Path(__file__).parent.parent
 DOCS_DIR     = PROJECT_ROOT / "docs"
@@ -49,25 +51,41 @@ def _derive_map_rel(sat_rel: str) -> str:
     return (p.parent / f"{p.stem}_map{p.suffix}").as_posix()
 
 
-def _build_local_image_index() -> tuple[dict[str, str], dict[str, str]]:
-    """Map osm_id -> project-relative paths for existing local sat and _map images."""
+def _build_local_image_index() -> tuple[
+    dict[str, str], dict[str, str],
+    dict[int, dict[str, str]], dict[int, dict[str, str]],
+]:
+    """Index local satellite/_map images by osm_id and zoom level.
+
+    Returns (sat_base, map_base, sat_by_zoom, map_by_zoom).  Files without a
+    `_zN` suffix are the base level (z11, 1:2,000).
+    """
     sat_by_id: dict[str, str] = {}
     map_by_id: dict[str, str] = {}
+    sat_by_zoom = {z: {} for z in GOVMAP_SAVE_ZOOMS}
+    map_by_zoom = {z: {} for z in GOVMAP_SAVE_ZOOMS}
+
+    def add(oid: str, rel: str, is_map: bool, zoom: int) -> None:
+        (map_by_zoom if is_map else sat_by_zoom)[zoom].setdefault(oid, rel)
+        if zoom == GOVMAP_BASE_SAVE_ZOOM:
+            (map_by_id if is_map else sat_by_id).setdefault(oid, rel)
 
     if CSV_PATH.is_file():
         try:
             with CSV_PATH.open(encoding="utf-8-sig", newline="") as f:
                 for row in csv.DictReader(f):
                     oid = str(row.get("osm_id") or "").strip()
-                    raw = str(row.get("image_path") or "").strip().replace("\\", "/")
-                    if not oid or not raw:
+                    if not oid:
                         continue
-                    sat_full = IMAGES_ROOT / raw
-                    if sat_full.is_file():
-                        sat_by_id[oid] = raw
-                    map_rel = _derive_map_rel(raw)
-                    if (IMAGES_ROOT / map_rel).is_file():
-                        map_by_id[oid] = map_rel
+                    for z in GOVMAP_SAVE_ZOOMS:
+                        col = "image_path" if z == GOVMAP_BASE_SAVE_ZOOM else f"image_path_z{z}"
+                        raw = str(row.get(col) or "").strip().replace("\\", "/")
+                        if not raw or not (IMAGES_ROOT / raw).is_file():
+                            continue
+                        add(oid, raw, False, z)
+                        map_rel = _derive_map_rel(raw)
+                        if (IMAGES_ROOT / map_rel).is_file():
+                            add(oid, map_rel, True, z)
         except Exception as e:
             print(f"WARNING: failed to index local CSV paths: {e}", file=sys.stderr)
 
@@ -79,13 +97,15 @@ def _build_local_image_index() -> tuple[dict[str, str], dict[str, str]]:
             if not m:
                 continue
             oid = m.group(1)
-            rel = p.relative_to(IMAGES_ROOT).as_posix()
-            if p.stem.endswith("_map"):
-                map_by_id.setdefault(oid, rel)
-            else:
-                sat_by_id.setdefault(oid, rel)
+            is_map = p.stem.endswith("_map")
+            core = p.stem[:-4] if is_map else p.stem
+            zm = re.search(r"_z(\d+)$", core)
+            z = int(zm.group(1)) if zm else GOVMAP_BASE_SAVE_ZOOM
+            if z not in sat_by_zoom:
+                continue
+            add(oid, p.relative_to(IMAGES_ROOT).as_posix(), is_map, z)
 
-    return sat_by_id, map_by_id
+    return sat_by_id, map_by_id, sat_by_zoom, map_by_zoom
 
 
 def _load_enriched_data_json() -> bytes:
@@ -99,13 +119,22 @@ def _load_enriched_data_json() -> bytes:
         return _DATA_CACHE["body"]
 
     items = json.loads(data_path.read_text(encoding="utf-8"))
-    sat_by_id, map_by_id = _build_local_image_index()
+    sat_by_id, map_by_id, sat_by_zoom, map_by_zoom = _build_local_image_index()
     for item in items:
         oid = str(item.get("osm_id", ""))
         if oid in sat_by_id and not item.get("image_path"):
             item["image_path"] = sat_by_id[oid]
         if oid in map_by_id and not item.get("map_image_path"):
             item["map_image_path"] = map_by_id[oid]
+        for z in GOVMAP_SAVE_ZOOMS:
+            if z == GOVMAP_BASE_SAVE_ZOOM:
+                continue
+            sat_key = f"image_path_z{z}"
+            map_key = f"map_image_path_z{z}"
+            if oid in sat_by_zoom[z] and not item.get(sat_key):
+                item[sat_key] = sat_by_zoom[z][oid]
+            if oid in map_by_zoom[z] and not item.get(map_key):
+                item[map_key] = map_by_zoom[z][oid]
 
     body = json.dumps(items, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     _DATA_CACHE["key"] = key

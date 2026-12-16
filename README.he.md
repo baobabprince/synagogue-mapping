@@ -54,9 +54,28 @@ python src/downloader.py
 
 אופציות:
 - `--workers N`: קביעת מספר workers במקביל (ברירת מחדל: 20)
+- `--zooms 11,12,13`: רמות הזום לשמירה (ברירת מחדל: 1:2,000 / 1:1,000 / 1:500)
+- `--zoom 13`: לכידת רמה אחת בלבד
 - `--reset`: סימון כל בתי הכנסת בתור ממתינים והורדה מחדש
 
-### 2. צפייה במפה אינטראקטיבית
+### 2. העלאה ל-Supabase
+
+```bash
+export SUPABASE_KEY=<service-role-key>
+python src/upload_to_supabase.py               # מעלה גרסאות זום חסרות
+python src/upload_to_supabase.py --workers 10  # העלאה מהירה יותר
+python src/upload_to_supabase.py --overwrite   # מחליף את כל המפתחות הקיימים
+```
+
+כל רמה נשמרת כ-`<osm_id>.jpg` (z11), `<osm_id>_z12.jpg` ו-`<osm_id>_z13.jpg`
+(עם מפות `_map.jpg` תואמות). ב-`docs/data.json` כל כתובות הזום נשמרות ב-
+`supabase_url_zN` / `supabase_map_url_zN`, ו-`supabase_url` מצביע תמיד על הרמה
+הגבוהה ביותר הזמינה (1:500 כש-z13 נלכד). הצופה נפתח ב-1:500, וכפתורי `+` / `−`
+מחליפים בין הרמות; אם רמה חסרה, הצופה נופל לרמה הנמוכה הבאה. קבצי ה-PNG נשארים
+בשרת המקומי / ב-Supabase (תיקיית `images/` אינה ב-git), בעוד הקוד ורשימת הכתובות
+נשמרים ב-GitHub.
+
+### 3. צפייה במפה אינטראקטיבית
 
 הפעלת צופה האינטרנט:
 

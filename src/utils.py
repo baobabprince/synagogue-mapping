@@ -34,7 +34,12 @@ GOVMAP_BG_SEBE       = 40   # תצלום אוויר sebe
 GOVMAP_SAT_FALLBACKS = (GOVMAP_BG_CIR, GOVMAP_BG_SEBE)
 GOVMAP_MIN_ZOOM      = 8    # 1:15,000
 GOVMAP_MAX_ZOOM      = 13   # 1:500
-GOVMAP_DEFAULT_ZOOM  = 11   # 1:2,000 (~220 m across)
+# Levels captured for every synagogue.  The base level keeps the original,
+# unsuffixed filenames so existing images/keys stay valid; higher levels get a
+# `_zN` suffix.  The highest level is the default everywhere (1:500).
+GOVMAP_SAVE_ZOOMS    = (11, 12, 13)  # 1:2,000, 1:1,000, 1:500
+GOVMAP_BASE_SAVE_ZOOM = GOVMAP_SAVE_ZOOMS[0]
+GOVMAP_DEFAULT_ZOOM  = GOVMAP_SAVE_ZOOMS[-1]  # 1:500 (max)
 
 
 # ── Geo helpers ───────────────────────────────────────────────────────────────
@@ -231,7 +236,7 @@ def map_path_for(sat_path: str) -> str:
 
 def image_paths_for(osm_id: str, name: str) -> tuple[str, str]:
     """
-    Return (sat_path, map_path) for a given synagogue.
+    Return (sat_path, map_path) for a given synagogue at the base zoom (z11).
 
     Files are stored in IMAGES_DIR/folder_<last_digit>/<osm_id>_<name>.png
     """
@@ -241,6 +246,43 @@ def image_paths_for(osm_id: str, name: str) -> tuple[str, str]:
     sat_path   = os.path.join(sub_dir, f"{osm_id}_{clean}.png")
     map_path   = map_path_for(sat_path)
     return sat_path, map_path
+
+
+def zoom_suffix(zoom: int) -> str:
+    """Return the filename suffix for a saved zoom level (empty for the base level)."""
+    z = int(zoom)
+    return "" if z == GOVMAP_BASE_SAVE_ZOOM else f"_z{z}"
+
+
+def image_paths_for_zoom(
+    osm_id: str,
+    name: str,
+    zoom: int = GOVMAP_BASE_SAVE_ZOOM,
+) -> tuple[str, str]:
+    """
+    Return (sat_path, map_path) for one saved zoom level.
+
+    z11 keeps the original unsuffixed names; z12/z13 use `_z12`/`_z13` before
+    the extension, with the companion map carrying both suffixes
+    (e.g. `<osm_id>_<name>_z13_map.png`).
+    """
+    sat_path, map_path = image_paths_for(osm_id, name)
+    suffix = zoom_suffix(zoom)
+    if not suffix:
+        return sat_path, map_path
+    stem, ext = os.path.splitext(sat_path)
+    sat_path = f"{stem}{suffix}{ext}"
+    return sat_path, map_path_for(sat_path)
+
+
+def paths_for_zoom_from_base(base_sat_path: str, zoom: int) -> tuple[str, str]:
+    """Derive the (sat, map) paths at ``zoom`` from an existing base (z11) path."""
+    suffix = zoom_suffix(zoom)
+    if not suffix or not base_sat_path:
+        return base_sat_path, map_path_for(base_sat_path)
+    stem, ext = os.path.splitext(base_sat_path)
+    sat_path = f"{stem}{suffix}{ext}"
+    return sat_path, map_path_for(sat_path)
 
 
 def build_overpass_query() -> str:
