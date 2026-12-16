@@ -10,6 +10,7 @@ An interactive tool for mapping and visualizing synagogues across Israel, with d
 - 🎯 **Arrows on the building**: the arrow starts at the synagogue's real pixel, or the tile is re-centred under it — your choice
 - 📊 **Data Tracking**: CSV-based progress tracking
 - 🎨 **Layer Control**: Toggle between satellite and map views with opacity control
+- 📐 **Direction deviation measurement**: Measure a building's facing direction against the Dome of the Rock azimuth, save measurements locally, and export them as CSV
 
 ## Project Structure
 
@@ -69,6 +70,8 @@ Features:
 - Filter by city, distance, and status
 - Navigate between synagogues
 - Download annotated images
+- To measure direction deviation, open a synagogue in **Image** mode (the saved GovMap image), click **📐 מדוד סטייה**, then mark two points on the image. The straight segment between them defines the measured direction, which is compared with the Dome of the Rock azimuth.
+- Measurements are saved in this browser's local storage for the current site/device. Use **⬇ ייצוא מדידות** in the header to download a CSV; an individual measurement can also be deleted from the synagogue details.
 
 ## Configuration
 
