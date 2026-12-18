@@ -6,6 +6,7 @@ Local development server for the synagogue viewer.
 Serves:
   GET /           → docs/index.html  (the web app)
   GET /data.json  → docs/data.json   (synagogue data)
+  GET /config.js  → docs/config.js   (public Supabase settings for the viewer)
   GET /img/<path> → actual PNG from the local synagogue_images/ directory
 
 The image paths in data.json look like:
@@ -158,6 +159,10 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(404, "text/plain", b"File not found", cache="no-cache")
             except Exception as e:
                 self._send(500, "text/plain", str(e).encode(), cache="no-cache")
+
+        elif path == "/config.js":
+            # Browser-safe public settings (Supabase anon key) for the viewer.
+            self._serve_file(DOCS_DIR / "config.js", "application/javascript; charset=utf-8", cache="no-cache")
 
         elif path.startswith("/img/"):
             # Strip /img/ prefix — the rest is the relative path from IMAGES_ROOT

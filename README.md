@@ -10,7 +10,7 @@ An interactive tool for mapping and visualizing synagogues across Israel, with d
 - 🎯 **Arrows on the building**: the arrow starts at the synagogue's real pixel, or the tile is re-centred under it — your choice
 - 📊 **Data Tracking**: CSV-based progress tracking
 - 🎨 **Layer Control**: Toggle between satellite and map views with opacity control
-- 📐 **Direction deviation measurement**: Measure a building's facing direction against the Dome of the Rock azimuth, save measurements locally, and export them as CSV
+- 📐 **Direction deviation measurement**: Measure a building's facing direction against the Dome of the Rock azimuth; measurements are cached locally, sent to a shared Supabase table, and can be exported as CSV
 - 🔍 **Three saved zoom levels**: Each synagogue is captured at 1:2,000 (z11), 1:1,000 (z12) and 1:500 (z13); the saved-image view opens at 1:500 and the `+`/`−` buttons switch levels
 
 ## Project Structure
@@ -25,6 +25,12 @@ An interactive tool for mapping and visualizing synagogues across Israel, with d
 │   └── synagogues_israel_tracking.csv
 ├── images/
 │   └── synagogue_images/  # Downloaded tiles organized by OSM ID
+├── docs/
+│   ├── index.html         # static web app (GitHub Pages)
+│   ├── config.js          # browser-safe Supabase settings (anon key only)
+│   └── data.json          # synagogue data + image URLs
+├── supabase/
+│   └── measurements.sql   # shared measurements table + RLS policies
 ├── requirements.txt
 ├── .gitignore
 └── README.md
@@ -77,7 +83,26 @@ level and the `+` / `−` controls select the others. If a level is not availabl
 the viewer falls back to the next lower level. Captured PNGs stay local / in Supabase
 (the `images/` directory is gitignored); the code and URL manifest are committed to GitHub.
 
-### 3. View Interactive Map
+### 3. Enable shared measurements in Supabase (one-time)
+
+Measurements are cached in the browser, but can also be sent to a single shared table
+so results from all users are collected centrally:
+
+1. Run [`supabase/measurements.sql`](supabase/measurements.sql) in the Supabase SQL Editor.
+   It creates `public.synagogue_measurements` and enables RLS: browsers may insert and
+   read rows, but cannot update or delete them.
+2. Put the project URL and its **anon / publishable** key into
+   [`docs/config.js`](docs/config.js) (`supabaseUrl` and `supabaseKey`).
+   **Never** put the service-role key (`sb_secret_...`) in a browser file —
+   it is only for the server-side upload scripts.
+3. Reload the page. New measurements are uploaded automatically; failures stay pending
+   and can be retried with **⬆ שליחה לשרת** in the header. The badge shows how many
+   measurements are still waiting. Leaving `config.js` empty keeps everything local.
+
+Retries reuse a client-generated UUID, so repeated syncs cannot duplicate a measurement.
+The **מחק** button removes only the local copy; remote rows are managed in Supabase.
+
+### 4. View Interactive Map
 
 Launch the web viewer:
 
@@ -94,7 +119,7 @@ Features:
 - Navigate between synagogues
 - Download annotated images
 - To measure direction deviation, open a synagogue in **Image** mode (the saved GovMap image), click **📐 מדוד סטייה**, then mark two points on the image. The straight segment between them defines the measured direction, which is compared with the Dome of the Rock azimuth.
-- Measurements are saved in this browser's local storage for the current site/device. Use **⬇ ייצוא מדידות** in the header to download a CSV; an individual measurement can also be deleted from the synagogue details.
+- Measurements are cached in this browser's local storage and (when configured) sent to the shared Supabase table. Use **⬇ ייצוא מדידות** in the header to download a CSV; an individual measurement can also be deleted from the synagogue details (local copy only).
 
 ## Configuration
 

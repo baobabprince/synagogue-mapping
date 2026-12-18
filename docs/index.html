@@ -727,6 +727,7 @@
     <span>✅ <b id="stat-done">-</b></span>
     <span>מוצג: <b id="stat-shown">-</b></span>
   </div>
+  <button class="btn-icon" id="sync-measurements-btn" title="שליחת המדידות המקומיות לטבלה המשותפת ב-Supabase" disabled>⬆ שליחה לשרת <span id="sync-pending-count">0</span></button>
   <button class="btn-icon" id="export-measurements-btn" title="ייצוא מדידות זווית לקובץ CSV">⬇ ייצוא מדידות <span id="measurement-count">0</span></button>
   <button class="btn-icon" id="toggle-sidebar-btn">☰ רשימה</button>
 </header>
@@ -891,6 +892,7 @@
 
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script src="https://unpkg.com/leaflet.markercluster@1.5.3/dist/leaflet.markercluster.js"></script>
+<script src="config.js"></script>
 <script>
 // ── Constants ─────────────────────────────────────────────────────────────────
 const DOME     = [31.7781, 35.2354];
@@ -932,9 +934,15 @@ let detailSourcePref  = 'canvas'; // 'canvas' (saved image) | 'govmap' (dual syn
 let detailDisplayMode = 'canvas'; // active display mode: 'canvas' | 'govmap'
 let govmapZoom        = GOVMAP_DEFAULT_ZOOM;
 const MEASUREMENTS_KEY = 'synagogue-mapping-angle-measurements-v2';
+const CONTRIBUTOR_KEY  = 'synagogue-mapping-contributor-id-v1';
+const SUPABASE_CFG     = window.SYNAGOGUE_CONFIG || {};
+const MEASUREMENT_TABLE = SUPABASE_CFG.measurementsTable || 'synagogue_measurements';
 let angleMeasurements = loadAngleMeasurements();
+let contributorId     = loadContributorId();
 let measuringAngle = false;
 let pendingMeasurePoint = null;
+const measurementSyncInFlight = new Set();
+let syncAllRunning = false;
 
 // ── Map setup ─────────────────────────────────────────────────────────────────
 const map = L.map('map', { center: [31.5, 35.0], zoom: 8, zoomControl: true });
@@ -1054,6 +1062,30 @@ function measurementKey(s) {
   return `${s.osm_type || 'osm'}/${s.osm_id}`;
 }
 
+function newId() {
+  if (window.crypto && crypto.randomUUID) return crypto.randomUUID();
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => {
+    const r = Math.random() * 16 | 0;
+    return (c === 'x' ? r : (r & 0x3 | 0x8)).toString(16);
+  });
+}
+
+function loadContributorId() {
+  try {
+    let id = localStorage.getItem(CONTRIBUTOR_KEY);
+    if (!id) {
+      id = newId();
+      localStorage.setItem(CONTRIBUTOR_KEY, id);
+    }
+    return id;
+  } catch { return newId(); }
+}
+
+function finiteOrNull(value) {
+  const n = Number(value);
+  return Number.isFinite(n) ? n : null;
+}
+
 function saveAngleMeasurements() {
   try {
     localStorage.setItem(MEASUREMENTS_KEY, JSON.stringify(angleMeasurements));
@@ -1065,12 +1097,121 @@ function saveAngleMeasurements() {
   }
 }
 
+function supabaseConfigured() {
+  return !!(SUPABASE_CFG.supabaseUrl && SUPABASE_CFG.supabaseKey);
+}
+
+function unsyncedMeasurements() {
+  return Object.values(angleMeasurements).filter(r => r && !r.synced_at);
+}
+
 function updateMeasurementCount() {
   const count = Object.keys(angleMeasurements).length;
   const el = document.getElementById('measurement-count');
   if (el) el.textContent = count.toLocaleString();
   const exportBtn = document.getElementById('export-measurements-btn');
   if (exportBtn) exportBtn.disabled = count === 0;
+
+  const pending = unsyncedMeasurements().length;
+  const pendingEl = document.getElementById('sync-pending-count');
+  if (pendingEl) pendingEl.textContent = pending.toLocaleString();
+  const syncBtn = document.getElementById('sync-measurements-btn');
+  if (syncBtn) {
+    syncBtn.hidden = !supabaseConfigured();
+    syncBtn.disabled = syncAllRunning || !supabaseConfigured() || pending === 0;
+    syncBtn.title = !supabaseConfigured()
+      ? 'יש להגדיר supabaseUrl ו־supabaseKey בקובץ docs/config.js'
+      : pending === 0 ? 'אין מדידות חדשות לשליחה' : 'שליחת כל המדידות המקומיות לטבלה המשותפת';
+  }
+}
+
+// Push one measurement to the shared Supabase table. Records carry their own
+// generated id, so a retry (or a second browser tab) cannot create duplicates.
+// Local storage stays the offline cache: failed uploads remain pending.
+async function pushMeasurement(record) {
+  if (!record || !supabaseConfigured() || record.synced_at || measurementSyncInFlight.has(record)) return false;
+  measurementSyncInFlight.add(record);
+  renderMeasurement();
+  try {
+    if (!record.measurement_id) record.measurement_id = newId();
+    const payload = {
+      id: record.measurement_id,
+      contributor_id: contributorId,
+      osm_type: record.osm_type || 'osm',
+      osm_id: String(record.osm_id || ''),
+      name: record.name || null,
+      city: record.city || null,
+      latitude: finiteOrNull(record.latitude),
+      longitude: finiteOrNull(record.longitude),
+      target_azimuth_deg: finiteOrNull(record.target_azimuth_deg),
+      measured_azimuth_deg: finiteOrNull(record.measured_azimuth_deg),
+      deviation_deg: finiteOrNull(record.deviation_deg),
+      start_x_fraction: finiteOrNull(record.start_x_fraction),
+      start_y_fraction: finiteOrNull(record.start_y_fraction),
+      end_x_fraction: finiteOrNull(record.end_x_fraction),
+      end_y_fraction: finiteOrNull(record.end_y_fraction),
+      image_width_px: finiteOrNull(record.image_width_px),
+      image_height_px: finiteOrNull(record.image_height_px),
+      measured_at: record.measured_at || new Date().toISOString(),
+    };
+    const base = String(SUPABASE_CFG.supabaseUrl).replace(/\/+$/, '');
+    const url = `${base}/rest/v1/${encodeURIComponent(MEASUREMENT_TABLE)}`;
+    const response = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'apikey': SUPABASE_CFG.supabaseKey,
+        'Authorization': `Bearer ${SUPABASE_CFG.supabaseKey}`,
+        'Content-Type': 'application/json',
+        'Prefer': 'resolution=ignore-duplicates,return=minimal',
+      },
+      body: JSON.stringify(payload),
+    });
+    if (!response.ok) {
+      let detail = '';
+      try { detail = (await response.json()).message || ''; } catch { /* non-JSON error */ }
+      throw new Error(`HTTP ${response.status}${detail ? ': ' + detail : ''}`);
+    }
+    record.synced_at = new Date().toISOString();
+    saveAngleMeasurements();
+    return true;
+  } catch (error) {
+    console.warn('Measurement upload failed:', error);
+    return false;
+  } finally {
+    measurementSyncInFlight.delete(record);
+    renderMeasurement();
+  }
+}
+
+async function syncAllMeasurements() {
+  if (syncAllRunning || !supabaseConfigured()) return;
+  const pending = unsyncedMeasurements();
+  if (!pending.length) return;
+  syncAllRunning = true;
+  updateMeasurementCount();
+  const btn = document.getElementById('sync-measurements-btn');
+  const originalLabel = btn ? btn.innerHTML : '';
+  if (btn) btn.textContent = 'שולח…';
+  let sent = 0;
+  let failed = 0;
+  for (const record of pending) {
+    if (await pushMeasurement(record)) sent++;
+    else failed++;
+  }
+  syncAllRunning = false;
+  if (btn) btn.innerHTML = originalLabel;
+  updateMeasurementCount();
+  renderMeasurement();
+  setMapStatus(`שליחה לסופהבייס: ${sent} נשלחו${failed ? `, ${failed} נכשלו` : ''}`,
+    { error: failed > 0, autoHideMs: 5000 });
+}
+
+function measurementSyncLabel(record) {
+  if (!record) return '';
+  if (!supabaseConfigured()) return ' · <span style="color:var(--text2)">שמור בדפדפן בלבד</span>';
+  if (record.synced_at) return ' · <span style="color:var(--success)">נשלח לשרת ✓</span>';
+  if (measurementSyncInFlight.has(record)) return ' · שולח לשרת…';
+  return ' · <span style="color:var(--danger)">לא נשלח — השתמשו ב־⬆ שליחה לשרת בראש העמוד</span>';
 }
 
 function signedAngleDifference(measured, target) {
@@ -1168,7 +1309,7 @@ function renderMeasurement() {
       : 'עבור לתצוגת ״תמונה״ כדי למדוד על התמונה השמורה.';
   } else if (result) {
     const deviation = Number(record.deviation_deg);
-    result.innerHTML = `<strong>קו: ${Number(record.measured_azimuth_deg).toFixed(1)}°</strong> · סטייה מהאזימוט לכיפת הסלע: <strong>${deviation >= 0 ? '+' : ''}${deviation.toFixed(1)}°</strong>`;
+    result.innerHTML = `<strong>קו: ${Number(record.measured_azimuth_deg).toFixed(1)}°</strong> · סטייה מהאזימוט לכיפת הסלע: <strong>${deviation >= 0 ? '+' : ''}${deviation.toFixed(1)}°</strong>${measurementSyncLabel(record)}`;
   }
   syncMeasurementButton();
 }
@@ -1218,6 +1359,7 @@ function completeAngleMeasurement(startPoint, endPoint, s, img) {
   const target = Number(s.azimuth_to_dome) || 0;
   const deviation = signedAngleDifference(measured, target);
   angleMeasurements[measurementKey(s)] = {
+    measurement_id: newId(),
     osm_id: s.osm_id,
     osm_type: s.osm_type || '',
     name: s.name || '',
@@ -1238,6 +1380,7 @@ function completeAngleMeasurement(startPoint, endPoint, s, img) {
   stopAngleMeasurement();
   saveAngleMeasurements();
   renderMeasurement();
+  pushMeasurement(angleMeasurements[measurementKey(s)]);
 }
 
 function exportAngleMeasurements() {
@@ -2845,6 +2988,7 @@ document.getElementById('measure-delete-btn').addEventListener('click', () => {
   renderMeasurement();
 });
 document.getElementById('export-measurements-btn').addEventListener('click', exportAngleMeasurements);
+document.getElementById('sync-measurements-btn').addEventListener('click', syncAllMeasurements);
 
 window.addEventListener('resize', () => { redrawArrow(); renderMeasurement(); });
 
