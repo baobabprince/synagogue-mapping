@@ -1,0 +1,89 @@
+name: Supabase keep-alive
+
+# The free Supabase tier pauses a project after ~7 days without activity, which
+# would take every synagogue image offline. This job touches the project twice a
+# week (Mon + Thu, so one delayed run can never leave a 7-day gap).
+#
+# If the check fails, the job fails -> GitHub emails the repo owner about the
+# failed scheduled run, and an issue is opened as a second alert.
+
+on:
+  schedule:
+    - cron: "17 5 * * 1,4"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+  actions: write   # lets the job re-enable itself (see last step)
+
+jobs:
+  keepalive:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Ping Supabase Storage (public images)
+        env:
+          SUPABASE_URL: https://qqkfgkddxbdvqcrhnycp.supabase.co
+        run: |
+          set -euo pipefail
+          # Three real images from data.json: z11 / z12 / z13 of the first synagogue.
+          mapfile -t urls < <(python3 - <<'PY'
+          import json
+          s = json.load(open("docs/data.json", encoding="utf-8"))[0]
+          for k in ("supabase_url_z11", "supabase_url_z12", "supabase_url_z13"):
+              if s.get(k):
+                  print(s[k])
+          PY
+          )
+          [ "${#urls[@]}" -gt 0 ] || { echo "no image URLs found in data.json"; exit 1; }
+          for u in "${urls[@]}"; do
+            for attempt in 1 2 3; do
+              code=$(curl -s -o /tmp/img -w '%{http_code}' --max-time 60 "$u" || echo 000)
+              size=$(stat -c %s /tmp/img 2>/dev/null || echo 0)
+              echo "$u -> HTTP $code, $size bytes (attempt $attempt)"
+              if [ "$code" = 200 ] && [ "$size" -gt 1000 ]; then break; fi
+              if [ "$attempt" = 3 ]; then echo "::error::Supabase did not serve $u"; exit 1; fi
+              sleep 20
+            done
+          done
+
+      - name: Ping Supabase REST API (optional)
+        env:
+          SUPABASE_URL: https://qqkfgkddxbdvqcrhnycp.supabase.co
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+        run: |
+          if [ -z "${SUPABASE_ANON_KEY}" ]; then echo "SUPABASE_ANON_KEY not set - skipping"; exit 0; fi
+          code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 60 \
+            -H "apikey: ${SUPABASE_ANON_KEY}" -H "Authorization: Bearer ${SUPABASE_ANON_KEY}" \
+            "${SUPABASE_URL}/rest/v1/synagogue_measurements?select=id&limit=1")
+          echo "REST -> HTTP $code"
+          [ "$code" = 200 ]
+
+      - name: Check the live site
+        run: |
+          set -e
+          curl -fsS --max-time 60 -o /dev/null https://baobabprince.github.io/synagogue-mapping/
+          curl -fsS --max-time 60 -o /dev/null https://baobabprince.github.io/synagogue-mapping/data.json
+
+      - name: Open an issue if the check failed
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ -z "$(gh issue list --state open --label supabase-keepalive --json number --jq '.[0].number')" ]; then
+            gh label create supabase-keepalive --color B60205 2>/dev/null || true
+            gh issue create --label supabase-keepalive \
+              --title "Supabase keep-alive נכשל – האתר עלול להפסיק לעבוד" \
+              --body "הבדיקה השבועית של Supabase נכשלה. ייתכן שהפרויקט הושהה (paused) או שהמכסה נחסמה. פרטים: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          fi
+
+      # GitHub disables scheduled workflows after 60 days without repo activity.
+      # Re-enabling the workflow resets that timer, so this keeps it alive for good.
+      - name: Keep this schedule enabled
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow enable supabase-keepalive.yml || true
