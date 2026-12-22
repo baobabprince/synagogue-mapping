@@ -4,6 +4,10 @@ name: Supabase keep-alive
 # would take every synagogue image offline. This job touches the project twice a
 # week (Mon + Thu, so one delayed run can never leave a 7-day gap).
 #
+# It is meant to run for one year only (until EXPIRES below). After that date the
+# job opens an issue asking whether to continue and disables itself. To continue,
+# move EXPIRES a year ahead and re-enable the workflow.
+#
 # If the check fails, the job fails -> GitHub emails the repo owner about the
 # failed scheduled run, and an issue is opened as a second alert.
 
@@ -17,6 +21,9 @@ permissions:
   issues: write
   actions: write   # lets the job re-enable itself (see last step)
 
+env:
+  EXPIRES: "2027-12-22"   # last day the keep-alive runs (one year from setup)
+
 jobs:
   keepalive:
     runs-on: ubuntu-latest
@@ -24,7 +31,30 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Check whether the one-year period is over
+        id: gate
+        run: |
+          if [[ "$(date -u +%F)" > "$EXPIRES" ]]; then
+            echo "active=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "active=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Ask whether to continue (period over)
+        if: steps.gate.outputs.active == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh label create supabase-keepalive-expired --color FBCA04 2>/dev/null || true
+          if [ -z "$(gh issue list --state open --label supabase-keepalive-expired --json number --jq '.[0].number')" ]; then
+            gh issue create --label supabase-keepalive-expired \
+              --title "שנה עברה – להמשיך להחיות את Supabase?" \
+              --body "@baobabprince ה-keep-alive השבועי הוגדר לשנה אחת והסתיים ב-$EXPIRES. כרגע הוא כבוי, ובלעדיו Supabase החינמית תושהה אחרי כשבוע בלי פעילות והאתר יפסיק להציג תמונות. כדי להמשיך: עדכן את EXPIRES ב-.github/workflows/supabase-keepalive.yml לשנה קדימה והפעל מחדש את ה-workflow (Actions → Supabase keep-alive → Enable). אם לא צריך – אפשר פשוט לסגור את ה-issue."
+          fi
+          gh workflow disable supabase-keepalive.yml
+
       - name: Ping Supabase Storage (public images)
+        if: steps.gate.outputs.active == 'true'
         env:
           SUPABASE_URL: https://qqkfgkddxbdvqcrhnycp.supabase.co
         run: |
@@ -51,6 +81,7 @@ jobs:
           done
 
       - name: Ping Supabase REST API (optional)
+        if: steps.gate.outputs.active == 'true'
         env:
           SUPABASE_URL: https://qqkfgkddxbdvqcrhnycp.supabase.co
           SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
@@ -63,13 +94,14 @@ jobs:
           [ "$code" = 200 ]
 
       - name: Check the live site
+        if: steps.gate.outputs.active == 'true'
         run: |
           set -e
           curl -fsS --max-time 60 -o /dev/null https://baobabprince.github.io/synagogue-mapping/
           curl -fsS --max-time 60 -o /dev/null https://baobabprince.github.io/synagogue-mapping/data.json
 
       - name: Open an issue if the check failed
-        if: failure()
+        if: failure() && steps.gate.outputs.active == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -83,7 +115,7 @@ jobs:
       # GitHub disables scheduled workflows after 60 days without repo activity.
       # Re-enabling the workflow resets that timer, so this keeps it alive for good.
       - name: Keep this schedule enabled
-        if: always()
+        if: always() && steps.gate.outputs.active == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh workflow enable supabase-keepalive.yml || true
