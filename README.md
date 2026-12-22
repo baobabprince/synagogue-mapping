@@ -76,7 +76,11 @@ python src/upload_to_supabase.py --overwrite   # replace all existing keys
 ```
 
 Each level is stored as `<osm_id>.jpg` (z11), `<osm_id>_z12.jpg` and `<osm_id>_z13.jpg`
-(with matching `_map.jpg` keys). `docs/data.json` records every available URL in
+(with matching `_map.jpg` keys). The keys keep the historical `.jpg` suffix, but the
+bytes are **WebP** (`Content-Type: image/webp`) so the bucket stays under the free
+Supabase quota (~1 GB): z13 (1:500, the default view) keeps the full 768 px at high
+quality, z12 is stored at 640 px and z11 at 512 px (see `ENCODE_PROFILES` in
+`src/upload_to_supabase.py`). `docs/data.json` records every available URL in
 `supabase_url_zN` / `supabase_map_url_zN`; `supabase_url` always points to the highest
 level available (1:500 when z13 was captured). The viewer opens saved images at that
 level and the `+` / `−` controls select the others. If a level is not available yet,

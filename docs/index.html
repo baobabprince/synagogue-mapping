@@ -2176,7 +2176,7 @@ function slideToFit(d, anchorInImage, u, size, scaledSize, room) {
 //  • center mode: the tile is slid/zoomed so the synagogue is exactly in the
 //    middle, which costs a little resampling on large panels.
 function placement(s, img) {
-  const W = imgCanvas.width, H = imgCanvas.height;
+  const { w: W, h: H } = wrapSize();
   const { fx, fy } = targetFraction(s, gridFor(img));
   const px = fx * img.width, py = fy * img.height;         // synagogue pixel in the tile
   const angle = (s.azimuth_to_dome || 0) * Math.PI / 180;
@@ -2206,8 +2206,7 @@ function renderImage(s, img) {
   sizeCanvas(imgCanvas);
   sizeCanvas(arrCanvas);
   const p   = placement(s, img);
-  const ctx = imgCanvas.getContext('2d');
-  ctx.clearRect(0, 0, imgCanvas.width, imgCanvas.height);
+  const ctx = cssContext(imgCanvas);
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = 'high';
   ctx.drawImage(img, p.dx, p.dy, img.width * p.k, img.height * p.k);
@@ -2220,8 +2219,7 @@ function renderImage(s, img) {
 function renderMapImage(s, satImg, mapDrawable, precomputedPlacement = null) {
   sizeCanvas(mapCanvas);
   const p   = precomputedPlacement || placement(s, satImg);
-  const ctx = mapCanvas.getContext('2d');
-  ctx.clearRect(0, 0, mapCanvas.width, mapCanvas.height);
+  const ctx = cssContext(mapCanvas);
   if (!mapDrawable) return;
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = 'high';
@@ -2232,9 +2230,8 @@ function renderCanvasError(message, submessage = '') {
   sizeCanvas(imgCanvas);
   sizeCanvas(arrCanvas);
   clearCanvas(arrCanvas);
-  const ctx = imgCanvas.getContext('2d');
-  const W = imgCanvas.width, H = imgCanvas.height;
-  ctx.clearRect(0, 0, W, H);
+  const ctx = cssContext(imgCanvas);
+  const { w: W, h: H } = wrapSize();
   ctx.fillStyle = '#1a1d27';
   ctx.fillRect(0, 0, W, H);
   if (W < 40 || H < 40) return;
@@ -2697,10 +2694,33 @@ function loadGovmapDual(s, { showSpinner = true, notice = '', noticeError = fals
 }
 
 // ── Canvas helpers ────────────────────────────────────────────────────────────
+// The saved-image layers (satellite + companion map) are backed by a canvas that
+// has one bitmap pixel per *device* pixel, so the photo is not up-scaled by the
+// browser on HiDPI / retina / phone screens. Their 2D context is pre-scaled by
+// `canvasScale()`, so all drawing code keeps working in CSS pixels. Overlay
+// canvases (arrow, measurement) stay 1:1 with CSS pixels.
+function canvasScale(canvas) {
+  if (canvas !== imgCanvas && canvas !== mapCanvas) return 1;
+  return Math.min(3, Math.max(1, window.devicePixelRatio || 1));
+}
+function wrapSize() {
+  const wrap = document.querySelector('.govmap-wrap');
+  return { w: wrap.clientWidth, h: wrap.clientHeight };
+}
 function sizeCanvas(canvas) {
-  const wrap   = document.querySelector('.govmap-wrap');
-  canvas.width  = wrap.clientWidth;
-  canvas.height = wrap.clientHeight;
+  const { w, h } = wrapSize();
+  const k = canvasScale(canvas);
+  canvas.width  = Math.round(w * k);
+  canvas.height = Math.round(h * k);
+}
+// 2D context whose units are CSS pixels (bitmap scale applied) — cleared.
+function cssContext(canvas) {
+  const ctx = canvas.getContext('2d');
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  const k = canvasScale(canvas);
+  ctx.setTransform(k, 0, 0, k, 0, 0);
+  return ctx;
 }
 
 function clearCanvas(canvas) {
@@ -2924,17 +2944,17 @@ document.getElementById('btn-download').addEventListener('click', () => {
   if (selectedIdx === null || detailDisplayMode !== 'canvas') return;
   if (!imgCanvas.width || !imgCanvas.height) return;
   const out = document.createElement('canvas');
-  out.width = imgCanvas.width; out.height = imgCanvas.height;
+  out.width = imgCanvas.width; out.height = imgCanvas.height;   // device-resolution export
   const ctx = out.getContext('2d');
   ctx.drawImage(imgCanvas, 0, 0);
   const alpha = effectiveDetailMapOpacity();
   if (alpha > 0 && currentMapEntry && currentMapEntry.drawable) {
     ctx.save();
     ctx.globalAlpha = alpha;
-    ctx.drawImage(mapCanvas, 0, 0);
+    ctx.drawImage(mapCanvas, 0, 0, out.width, out.height);
     ctx.restore();
   }
-  if (arrowOn) ctx.drawImage(arrCanvas, 0, 0);
+  if (arrowOn) ctx.drawImage(arrCanvas, 0, 0, out.width, out.height);
   try {
     const dataUrl = out.toDataURL('image/png');
     const s = filtered[selectedIdx];

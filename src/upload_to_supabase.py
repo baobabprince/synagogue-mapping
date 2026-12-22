@@ -1,8 +1,15 @@
 """
 upload_to_supabase.py
 ---------------------
-Compresses synagogue PNGs to JPEG (quality 85) and uploads them to
-Supabase Storage.  Skips files that are already uploaded.
+Compresses synagogue PNGs to WebP and uploads them to Supabase Storage.
+Skips files that are already uploaded.
+
+Storage budget: the free Supabase quota is ~1 GB, so every zoom level has its
+own size/quality (see ``ENCODE_PROFILES``).  The highest zoom (z13, 1:500 — the
+default view) keeps the full 768 px at high quality; the wider overview levels
+are down-scaled/compressed harder.  Keys keep the historical ``.jpg`` suffix so
+existing URLs in data.json and in the live site stay valid, but the bytes are
+WebP and are served with ``Content-Type: image/webp``.
 
 Three zoom levels (z11 1:2,000 / z12 1:1,000 / z13 1:500) are stored per
 synagogue.  z11 keeps the original keys (`<osm_id>.jpg`), higher levels use
@@ -46,7 +53,14 @@ from utils import (
 SUPABASE_URL  = os.environ.get("SUPABASE_URL",  "https://qqkfgkddxbdvqcrhnycp.supabase.co")
 SUPABASE_KEY  = os.environ.get("SUPABASE_KEY",  "")
 BUCKET        = "synagogue-images"
-JPEG_QUALITY  = 85
+# (satellite, map) → (output size in px, WebP quality), per GovMap zoom level.
+# Sizes are square; the viewer is resolution independent (px/py are fractions).
+ENCODE_PROFILES = {
+    11: {"sat": (512, 65), "map": (512, 55)},   # 1:2,000 overview
+    12: {"sat": (640, 65), "map": (768, 60)},   # 1:1,000
+    13: {"sat": (768, 80), "map": (768, 75)},   # 1:500 — highest detail, default view
+}
+CONTENT_TYPE  = "image/webp"
 MAX_WORKERS   = 5           # concurrent uploads (Supabase free tier limit)
 PROJECT_ROOT  = Path(__file__).resolve().parent.parent
 CSV_PATH      = PROJECT_ROOT / "data" / "synagogues_israel_tracking.csv"
@@ -56,11 +70,14 @@ OUTPUT_CSV    = PROJECT_ROOT / "docs" / "data.json"
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger(__name__)
 
-# ── Compress PNG → JPEG in memory ────────────────────────────────────────────
-def compress(png_path: Path) -> bytes:
+# ── Compress PNG → WebP in memory ─────────────────────────────────────────────
+def compress(png_path: Path, zoom: int, kind: str) -> bytes:
+    size, quality = ENCODE_PROFILES[zoom][kind]
     img = Image.open(png_path).convert("RGB")
+    if img.size != (size, size) and img.width > size:
+        img = img.resize((size, size), Image.LANCZOS)
     buf = io.BytesIO()
-    img.save(buf, "JPEG", quality=JPEG_QUALITY, optimize=True)
+    img.save(buf, "WEBP", quality=quality, method=6)
     return buf.getvalue()
 
 # ── Upload one file ───────────────────────────────────────────────────────────
@@ -70,15 +87,18 @@ async def upload_one(
     osm_id: str,
     png_path: Path,
     storage_key: str,
+    zoom: int,
+    kind: str,
 ) -> dict:
     async with sem:
         for attempt in range(3):
             try:
-                data = await asyncio.get_event_loop().run_in_executor(None, compress, png_path)
+                data = await asyncio.get_event_loop().run_in_executor(None, compress, png_path, zoom, kind)
                 url  = f"{SUPABASE_URL}/storage/v1/object/{BUCKET}/{storage_key}"
                 headers = {
                     "Authorization": f"Bearer {SUPABASE_KEY}",
-                    "Content-Type":  "image/jpeg",
+                    "Content-Type":  CONTENT_TYPE,
+                    "Cache-Control": "max-age=3600",
                     "x-upsert":      "true",
                 }
                 async with session.post(url, data=data, headers=headers,
@@ -121,6 +141,7 @@ async def main(
     overwrite: bool = False,
     osm_ids: list[str] | None = None,
     workers: int = MAX_WORKERS,
+    prune: bool = False,
 ):
     if not SUPABASE_KEY:
         print("ERROR: set SUPABASE_KEY environment variable", file=sys.stderr)
@@ -190,13 +211,13 @@ async def main(
 
             if sat_full.exists():
                 if overwrite or sat_key not in already_uploaded:
-                    tasks.append((osm_id, sat_full, sat_key))
+                    tasks.append((osm_id, sat_full, sat_key, z, "sat"))
                 elif z == GOVMAP_BASE_SAVE_ZOOM and source_by_id.get(osm_id) == "govmap":
                     skipped_existing_govmap += 1
 
             map_full = IMAGES_ROOT / map_path_for(sat_rel)
             if map_full.exists() and (overwrite or map_key not in already_uploaded):
-                tasks.append((osm_id, map_full, map_key))
+                tasks.append((osm_id, map_full, map_key, z, "map"))
 
     if skipped_existing_govmap:
         print(
@@ -215,8 +236,8 @@ async def main(
 
     results = {}
     async with aiohttp.ClientSession(connector=connector) as session:
-        coros = [upload_one(session, sem, osm_id, path, key)
-                 for osm_id, path, key in tasks]
+        coros = [upload_one(session, sem, osm_id, path, key, z, kind)
+                 for osm_id, path, key, z, kind in tasks]
         with tqdm(total=len(coros), unit="img", desc="Uploading") as pbar:
             for coro in asyncio.as_completed(coros):
                 r = await coro
@@ -287,9 +308,27 @@ async def main(
     print(f"data.json updated: {updated_sat} supabase_url, {updated_map} supabase_map_url "
           f"(default = highest saved zoom)")
 
+    # ── Optionally delete bucket objects no synagogue refers to any more ──────
+    if prune:
+        wanted = set()
+        for item in data:
+            for z in GOVMAP_SAVE_ZOOMS:
+                wanted.update(storage_keys_for(str(item["osm_id"]), z))
+        orphans = sorted(already_uploaded - wanted)
+        print(f"Orphaned objects in bucket: {len(orphans)}")
+        for i in range(0, len(orphans), 100):
+            batch = orphans[i:i + 100]
+            async with aiohttp.ClientSession() as session:
+                async with session.delete(f"{SUPABASE_URL}/storage/v1/object/{BUCKET}",
+                                          headers=headers, json={"prefixes": batch}) as resp:
+                    if resp.status != 200:
+                        log.warning(f"prune failed HTTP {resp.status}: {(await resp.text())[:120]}")
+        if orphans:
+            print(f"Pruned {len(orphans)} orphaned objects")
+
 
 def cli():
-    parser = argparse.ArgumentParser(description="Upload synagogue JPEG pairs to Supabase Storage")
+    parser = argparse.ArgumentParser(description="Upload synagogue WebP image pairs to Supabase Storage")
     parser.add_argument(
         "--overwrite",
         action="store_true",
@@ -305,10 +344,16 @@ def cli():
         "--workers", type=int, default=MAX_WORKERS,
         help=f"Concurrent uploads (default {MAX_WORKERS})",
     )
+    parser.add_argument(
+        "--prune",
+        action="store_true",
+        help="Delete bucket objects that data.json no longer references (frees storage quota)",
+    )
     args = parser.parse_args()
     if args.workers < 1:
         parser.error("--workers must be at least 1")
-    asyncio.run(main(overwrite=args.overwrite, osm_ids=args.osm_id, workers=args.workers))
+    asyncio.run(main(overwrite=args.overwrite, osm_ids=args.osm_id, workers=args.workers,
+                     prune=args.prune))
 
 
 if __name__ == "__main__":
